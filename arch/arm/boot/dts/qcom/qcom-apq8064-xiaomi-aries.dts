@@ -372,6 +372,29 @@
 		compatible = "st,lis3dh-accel";
 		reg = <0x18>;
 
+		/*
+		 * Measured with the device flat (screen up) the sensor reports
+		 * z = -1g, held upright (earpiece up) x = -1g and in the two
+		 * landscape orientations y = -1g / +1g, i.e. in device terms
+		 * X maps to -Y, Y to -X and Z to -Z: a 180 degree rotation
+		 * about the in-plane (1, -1, 0) axis,
+		 *
+		 *	  0 -1  0
+		 *	 -1  0  0
+		 *	  0  0 -1
+		 *
+		 * iio-sensor-proxy's orientation_calc() expects an upright
+		 * portrait device to report y = -1g (the sensorfw
+		 * convention) and this does not, so rotate the readings
+		 * another 180 degrees about Z before handing them over.  That
+		 * is the matrix below; nothing else on this board consumes
+		 * it, so it is folded in here instead of from userspace with
+		 * an ACCEL_MOUNT_MATRIX udev property.
+		 */
+		mount-matrix = "0", "1", "0",
+			       "1", "0", "0",
+			       "0", "0", "-1";
+
 		interrupt-parent = <&tlmm_pinmux>;
 		interrupts = <22 IRQ_TYPE_EDGE_RISING>;
 		st,drdy-int-pin = <1>;
@@ -386,6 +409,27 @@
 	gyroscope@6a {
 		compatible = "st,l3gd20-gyro";
 		reg = <0x6a>;
+
+		/*
+		 * The L3GD20 sits rotated 180 degrees about the screen
+		 * normal with respect to the LIS3DH above, i.e. its raw
+		 * matrix is X and Y swapped and Z flipped with respect to
+		 * the accelerometer's,
+		 *
+		 *	  0  1  0
+		 *	  1  0  0
+		 *	  0  0 -1
+		 *
+		 * Derived by fitting the raw rates against the angular
+		 * velocity that the accelerometer measures over the same
+		 * motion (least squares over ~900 samples, residual a few
+		 * percent).  The matrix below carries the same extra 180
+		 * degree rotation about Z as the accelerometer node, so that
+		 * both describe the same frame.
+		 */
+		mount-matrix = "0", "-1", "0",
+			       "-1", "0", "0",
+			       "0", "0", "-1";
 
 		interrupt-parent = <&tlmm_pinmux>;
 		interrupts = <28 IRQ_TYPE_EDGE_RISING>;

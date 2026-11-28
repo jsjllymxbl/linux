@@ -431,12 +431,15 @@
 			       "-1", "0", "0",
 			       "0", "0", "-1";
 
-		interrupt-parent = <&tlmm_pinmux>;
-		interrupts = <28 IRQ_TYPE_EDGE_RISING>;
-		st,drdy-int-pin = <2>;
-
-		pinctrl-names = "default";
-		pinctrl-0 = <&gyro_int_default>;
+		/*
+		 * No interrupt here on purpose: the board wires the L3GD20's
+		 * INT1 (pin 6, "GYRO_INT_N") to TLMM GPIO28, while the chip
+		 * can only put its data ready signal on DRDY/INT2 (pin 10),
+		 * which is left floating.  The driver rejects a data ready
+		 * interrupt on INT1 ("DRDY on gyros is available only on
+		 * INT2"), so describing one would only create an IIO trigger
+		 * that never fires; the gyro is used in one-shot mode.
+		 */
 
 		vdd-supply = <&vreg_sensor_avdd>;
 		vddio-supply = <&pm8921_lvs4>;
@@ -1251,14 +1254,6 @@
 
 	accel_int_default: accel-int-default-state {
 		pins = "gpio22";
-		function = "gpio";
-		drive-strength = <2>;
-		input-enable;
-		bias-pull-down;
-	};
-
-	gyro_int_default: gyro-int-default-state {
-		pins = "gpio28";
 		function = "gpio";
 		drive-strength = <2>;
 		input-enable;

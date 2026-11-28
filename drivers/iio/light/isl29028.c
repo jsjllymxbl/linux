@@ -53,6 +53,12 @@
 
 #define ISL29028_REG_INTERRUPT			0x02
 
+#define ISL29028_REG_PROX_LT			0x03
+#define ISL29028_REG_PROX_HT			0x04
+#define ISL29028_REG_ALSIR_TH1			0x05
+#define ISL29028_REG_ALSIR_TH2			0x06
+#define ISL29028_REG_ALSIR_TH3			0x07
+
 #define ISL29028_REG_PROX_DATA			0x08
 #define ISL29028_REG_ALSIR_L			0x09
 #define ISL29028_REG_ALSIR_U			0x0A
@@ -539,12 +545,30 @@ static bool isl29028_is_volatile_reg(struct device *dev, unsigned int reg)
 	}
 }
 
+/*
+ * Reset values from the datasheet.  Listing them here instead of asking the
+ * regmap core to read the whole register map from the chip keeps the probe
+ * from issuing a burst of transfers before the device is known to work; the
+ * reserved addresses (0x00 and 0x0b..0x0d) are left out on purpose.
+ */
+static const struct reg_default isl29028_reg_defaults[] = {
+	{ ISL29028_REG_CONFIGURE,	0x00 },
+	{ ISL29028_REG_PROX_LT,		0x00 },
+	{ ISL29028_REG_PROX_HT,		0xFF },
+	{ ISL29028_REG_ALSIR_TH1,	0x00 },
+	{ ISL29028_REG_ALSIR_TH2,	0xF0 },
+	{ ISL29028_REG_ALSIR_TH3,	0xFF },
+	{ ISL29028_REG_TEST1_MODE,	0x00 },
+	{ ISL29028_REG_TEST2_MODE,	0x00 },
+};
+
 static const struct regmap_config isl29028_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
 	.volatile_reg = isl29028_is_volatile_reg,
 	.max_register = ISL29028_NUM_REGS - 1,
-	.num_reg_defaults_raw = ISL29028_NUM_REGS,
+	.reg_defaults = isl29028_reg_defaults,
+	.num_reg_defaults = ARRAY_SIZE(isl29028_reg_defaults),
 	.cache_type = REGCACHE_MAPLE,
 };
 

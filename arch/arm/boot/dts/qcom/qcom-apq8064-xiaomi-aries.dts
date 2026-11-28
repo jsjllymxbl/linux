@@ -100,12 +100,19 @@
 	/*
 	 * PM8921 GPIO23 ("SENSOR_AVDD_EN") drives the TPS22913B load switch
 	 * that feeds the sensors from PM8921 L9 (2.85 V).
+	 *
+	 * Keep it on: when the rail is only switched on by whichever sensor
+	 * driver probes first, the L3GD20 (at 0x6a) NACKs the who-am-I read
+	 * of its own probe and never binds, while the LIS3DH on the same
+	 * rail happens to be ready in time.  The rail is also what the
+	 * sensor I2C pull-ups hang off.
 	 */
 	vreg_sensor_avdd: regulator-sensor-avdd {
 		compatible = "regulator-fixed";
 		regulator-name = "sensor_avdd";
 		regulator-min-microvolt = <2850000>;
 		regulator-max-microvolt = <2850000>;
+		regulator-always-on;
 
 		vin-supply = <&pm8921_l9>;
 		gpio = <&pm8921_gpio 23 GPIO_ACTIVE_HIGH>;

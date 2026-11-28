@@ -102,7 +102,6 @@ struct isl29028_chip {
 	int				prox_sampling_int;
 	int				prox_sampling_frac;
 	bool				enable_prox;
-	int				lux_scale;
 	enum isl29028_als_ir_mode	als_ir_mode;
 };
 
@@ -172,26 +171,6 @@ static int isl29028_enable_proximity(struct isl29028_chip *chip)
 	return 0;
 }
 
-static int isl29028_set_als_scale(struct isl29028_chip *chip, int lux_scale)
-{
-	struct device *dev = regmap_get_device(chip->regmap);
-	int val = (lux_scale == 2000) ? ISL29028_CONF_ALS_RANGE_HIGH_LUX :
-					ISL29028_CONF_ALS_RANGE_LOW_LUX;
-	int ret;
-
-	ret = regmap_update_bits(chip->regmap, ISL29028_REG_CONFIGURE,
-				 ISL29028_CONF_ALS_RANGE_MASK, val);
-	if (ret < 0) {
-		dev_err(dev, "%s(): Error %d setting the ALS scale\n", __func__,
-			ret);
-		return ret;
-	}
-
-	chip->lux_scale = lux_scale;
-
-	return ret;
-}
-
 static int isl29028_set_als_ir_mode(struct isl29028_chip *chip,
 				    enum isl29028_als_ir_mode mode)
 {
@@ -199,10 +178,6 @@ static int isl29028_set_als_ir_mode(struct isl29028_chip *chip,
 
 	if (chip->als_ir_mode == mode)
 		return 0;
-
-	ret = isl29028_set_als_scale(chip, chip->lux_scale);
-	if (ret < 0)
-		return ret;
 
 	switch (mode) {
 	case ISL29028_MODE_ALS:
@@ -317,16 +292,11 @@ static int isl29028_als_get(struct isl29028_chip *chip, int *als_data)
 		return ret;
 
 	/*
-	 * convert als data count to lux.
-	 * if lux_scale = 125,  lux = count * 0.031
-	 * if lux_scale = 2000, lux = count * 0.49
+	 * Convert the ADC count to lux.  ALS mode always programs the high
+	 * sensitivity range, where the 12 bit full scale value is 2000 lux,
+	 * i.e. 2000 / 4096 = 0.488 lux per count.
 	 */
-	if (chip->lux_scale == 125)
-		als_ir_data = (als_ir_data * 31) / 1000;
-	else
-		als_ir_data = (als_ir_data * 49) / 100;
-
-	*als_data = als_ir_data;
+	*als_data = (als_ir_data * 49) / 100;
 
 	return 0;
 }
@@ -615,7 +585,6 @@ static int isl29028_probe(struct i2c_client *client)
 	chip->enable_prox  = false;
 	chip->prox_sampling_int = 20;
 	chip->prox_sampling_frac = 0;
-	chip->lux_scale = 2000;
 
 	ret = regmap_write(chip->regmap, ISL29028_REG_TEST1_MODE, 0x0);
 	if (ret < 0) {

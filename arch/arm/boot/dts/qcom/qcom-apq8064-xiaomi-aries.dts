@@ -27,7 +27,6 @@
  *   - ISA1200 haptics          : gsbi1_i2c @0x48
  *   - eS310 voice processor    : gsbi1_i2c @0x3e
  *   - SiI9244 MHL bridge       : gsbi1_i2c @0x39/@0x3d/@0x49
- *   - ISL29029 ALS/proximity   : gsbi2_i2c @0x44
  */
 
 #include <dt-bindings/clock/qcom,lcc-msm8960.h>
@@ -408,6 +407,27 @@
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&accel_int_default>;
+
+		vdd-supply = <&vreg_sensor_avdd>;
+		vddio-supply = <&pm8921_lvs4>;
+	};
+
+	/*
+	 * Intersil ISL29029 ambient light and proximity sensor (U1504),
+	 * strapped to 0x44 by its ADDR0 pin.  It is the ISL29028 with an
+	 * improved photodiode and an out-of-window proximity comparator;
+	 * the ALS/proximity register map is the same, so the ISL29028
+	 * driver runs it.  Its IR LED sits between the sensor supply and
+	 * the IRDR pin and is driven by the chip itself, so prox readings
+	 * come for free once its enable bits are set.
+	 *
+	 * No interrupt is described: the INT output ("PROXIMITY_INT_N")
+	 * goes to TLMM GPIO45, but the driver only does on-demand reads
+	 * and IIO consumers poll it.
+	 */
+	light-sensor@44 {
+		compatible = "isil,isl29029";
+		reg = <0x44>;
 
 		vdd-supply = <&vreg_sensor_avdd>;
 		vddio-supply = <&pm8921_lvs4>;

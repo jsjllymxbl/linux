@@ -27,6 +27,7 @@
 #include <linux/iio/iio.h>
 #include <linux/iio/sysfs.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 
 #define ISL29028_CONV_TIME_MS			100
 
@@ -581,6 +582,22 @@ static int isl29028_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, indio_dev);
 	mutex_init(&chip->lock);
+
+	/*
+	 * Both supplies are optional, as most boards just leave them on, but
+	 * on a board where the sensor rail is switched they have to be
+	 * requested: the device tree links make the probe wait until the rail
+	 * exists, and enabling them powers the chip before the first transfer.
+	 * Talking to an unpowered chip ends in a bus timeout, and i2c does not
+	 * retry a probe, so the sensor would be missing for the whole boot.
+	 */
+	ret = devm_regulator_get_enable_optional(&client->dev, "vdd");
+	if (ret < 0)
+		return dev_err_probe(&client->dev, ret, "failed to get vdd\n");
+
+	ret = devm_regulator_get_enable_optional(&client->dev, "vddio");
+	if (ret < 0)
+		return dev_err_probe(&client->dev, ret, "failed to get vddio\n");
 
 	chip->regmap = devm_regmap_init_i2c(client, &isl29028_regmap_config);
 	if (IS_ERR(chip->regmap)) {

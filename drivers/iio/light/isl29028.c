@@ -3,12 +3,18 @@
  * IIO driver for the light sensor ISL29028.
  * ISL29028 is Concurrent Ambient Light and Proximity Sensor
  *
+ * The ISL29029 is the ISL29028 with an improved photodiode and an
+ * out-of-window proximity interrupt comparator; the ALS/proximity
+ * register map and the lux and proximity conversions are the same, so
+ * it is handled by this driver too.
+ *
  * Copyright (c) 2012, NVIDIA CORPORATION.  All rights reserved.
  * Copyright (c) 2016-2017 Brian Masney <masneyb@onstation.org>
  *
  * Datasheets:
  *  - http://www.intersil.com/content/dam/Intersil/documents/isl2/isl29028.pdf
  *  - http://www.intersil.com/content/dam/Intersil/documents/isl2/isl29030.pdf
+ *  - https://www.renesas.com/us/en/document/dst/isl29029-datasheet
  */
 
 #include <linux/module.h>
@@ -674,6 +680,7 @@ static DEFINE_RUNTIME_DEV_PM_OPS(isl29028_pm_ops, isl29028_suspend,
 
 static const struct i2c_device_id isl29028_id[] = {
 	{ .name = "isl29028" },
+	{ .name = "isl29029" },
 	{ .name = "isl29030" },
 	{ }
 };
@@ -682,6 +689,7 @@ MODULE_DEVICE_TABLE(i2c, isl29028_id);
 static const struct of_device_id isl29028_of_match[] = {
 	{ .compatible = "isl,isl29028", }, /* for backward compat., don't use */
 	{ .compatible = "isil,isl29028", },
+	{ .compatible = "isil,isl29029", },
 	{ .compatible = "isil,isl29030", },
 	{ }
 };

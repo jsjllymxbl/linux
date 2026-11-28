@@ -384,23 +384,6 @@ static int isl29028_write_raw(struct iio_dev *indio_dev,
 
 		ret = isl29028_set_proxim_sampling(chip, val, val2);
 		break;
-	case IIO_LIGHT:
-		if (mask != IIO_CHAN_INFO_SCALE) {
-			dev_err(dev,
-				"%s(): light: Mask value 0x%08lx is not supported\n",
-				__func__, mask);
-			break;
-		}
-
-		if (val != 125 && val != 2000) {
-			dev_err(dev,
-				"%s(): light: Lux scale %d is not in the set {125, 2000}\n",
-				__func__, val);
-			break;
-		}
-
-		ret = isl29028_set_als_scale(chip, val);
-		break;
 	default:
 		dev_err(dev, "%s(): Unsupported channel type %x\n",
 			__func__, chan->type);
@@ -464,12 +447,6 @@ static int isl29028_read_raw(struct iio_dev *indio_dev,
 		*val2 = chip->prox_sampling_frac;
 		ret = IIO_VAL_INT;
 		break;
-	case IIO_CHAN_INFO_SCALE:
-		if (chan->type != IIO_LIGHT)
-			break;
-		*val = chip->lux_scale;
-		ret = IIO_VAL_INT;
-		break;
 	default:
 		dev_err(dev, "%s(): mask value 0x%08lx is not supported\n",
 			__func__, mask);
@@ -495,12 +472,10 @@ static int isl29028_read_raw(struct iio_dev *indio_dev,
 
 static IIO_CONST_ATTR(in_proximity_sampling_frequency_available,
 				"1.25 2.5 5 10 13.3 20 80 100");
-static IIO_CONST_ATTR(in_illuminance_scale_available, "125 2000");
 
 #define ISL29028_CONST_ATTR(name) (&iio_const_attr_##name.dev_attr.attr)
 static struct attribute *isl29028_attributes[] = {
 	ISL29028_CONST_ATTR(in_proximity_sampling_frequency_available),
-	ISL29028_CONST_ATTR(in_illuminance_scale_available),
 	NULL,
 };
 
@@ -509,10 +484,16 @@ static const struct attribute_group isl29108_group = {
 };
 
 static const struct iio_chan_spec isl29028_channels[] = {
+	/*
+	 * The illuminance channel is processed, i.e. already in lux, so it
+	 * deliberately carries no scale: the ALS sensitivity range (125 or
+	 * 2000 lux full scale) is not a conversion factor, and readers such
+	 * as iio-sensor-proxy multiply in_illuminance_scale into whatever
+	 * value they find, which turned the lux reading into nonsense.
+	 */
 	{
 		.type = IIO_LIGHT,
-		.info_mask_separate = BIT(IIO_CHAN_INFO_PROCESSED) |
-		BIT(IIO_CHAN_INFO_SCALE),
+		.info_mask_separate = BIT(IIO_CHAN_INFO_PROCESSED),
 	}, {
 		.type = IIO_INTENSITY,
 		.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),

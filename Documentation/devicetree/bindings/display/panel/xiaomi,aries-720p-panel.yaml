@@ -19,7 +19,6 @@ description: |
 
 allOf:
   - $ref: panel-common.yaml#
-  - $ref: /schemas/leds/leds-consumer.yaml#
 
 properties:
   compatible:
@@ -67,6 +66,11 @@ examples:
         };
     };
 
+    lcd_backlight: lcd-backlight {
+        compatible = "led-backlight";
+        leds = <&lm3530_backlight>;
+    };
+
     dsi {
         #address-cells = <1>;
         #size-cells = <0>;
@@ -81,8 +85,7 @@ examples:
             reset-gpios = <&pm8921_gpio 25 GPIO_ACTIVE_LOW>;
             lcd-id-gpios = <&pm8921_gpio 12 GPIO_ACTIVE_HIGH>;
 
-            leds = <&lm3530_backlight>;
-            led-names = "backlight";
+            backlight = <&lcd_backlight>;
 
             port {
                 panel_in: endpoint {

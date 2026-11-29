@@ -27,6 +27,9 @@
 			compatible = "qcom,pm8921-charger";
 			reg = <0x204>;
 
+			/* the PMIC reports its own USB cable state */
+			extcon = <&pm8921>;
+
 			interrupts-extended = <&pm8921 27 IRQ_TYPE_EDGE_RISING>, /* chg-gone */
 					      <&pm8921 26 IRQ_TYPE_EDGE_BOTH>,   /* batt-temp-ok */
 					      <&pm8921 30 IRQ_TYPE_EDGE_RISING>, /* batt-hot */
@@ -35,13 +38,14 @@
 					      <&pm8921 21 IRQ_TYPE_EDGE_RISING>, /* chg-done */
 					      <&pm8921 20 IRQ_TYPE_EDGE_RISING>, /* chg-fail */
 					      <&pm8921 45 IRQ_TYPE_EDGE_RISING>, /* vbat-det */
+					      <&pm8921 12 IRQ_TYPE_EDGE_BOTH>,   /* vbatdet-low */
 					      <&pm8921 9 IRQ_TYPE_EDGE_RISING>,  /* wdog */
 					      <&pm8921 13 IRQ_TYPE_EDGE_BOTH>,   /* batt-inserted */
 					      <&pm8921 29 IRQ_TYPE_EDGE_RISING>; /* chg-hot */
 			interrupt-names = "chg-gone", "batt-temp-ok", "batt-hot",
 					  "batt-cold", "fast-chg", "chg-done",
-					  "chg-fail", "vbat-det", "wdog",
-					  "batt-inserted", "chg-hot";
+					  "chg-fail", "vbat-det", "vbatdet-low",
+					  "wdog", "batt-inserted", "chg-hot";
 
 			status = "disabled";
 		};
@@ -177,8 +181,8 @@
 			      <&pm8921_xoadc 0x00 0x02>, /* DC in (charger) */
 			      <&pm8921_xoadc 0x00 0x04>, /* VPH the main system voltage */
 			      <&pm8921_xoadc 0x00 0x0b>, /* Die temperature */
-			      <&pm8921_xoadc 0x00 0x0c>, /* Reference voltage 1.25V */
-			      <&pm8921_xoadc 0x00 0x0d>, /* Reference voltage 0.625V */
+			      <&pm8921_xoadc 0x00 0x0c>, /* Reference voltage 0.625V */
+			      <&pm8921_xoadc 0x00 0x0d>, /* Reference voltage 1.25V */
 			      <&pm8921_xoadc 0x00 0x0e>; /* Charger temperature */
 	};
 };

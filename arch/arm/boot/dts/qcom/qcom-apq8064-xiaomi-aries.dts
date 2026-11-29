@@ -792,8 +792,6 @@
 &pm8921_chg {
 	status = "okay";
 
-	extcon = <&pm8921>;
-
 	qcom,max-voltage-mv = <4200>;
 	qcom,resume-voltage-delta-mv = <20>;
 	qcom,term-current-ma = <100>;

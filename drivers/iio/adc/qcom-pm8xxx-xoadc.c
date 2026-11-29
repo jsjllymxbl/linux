@@ -316,7 +316,8 @@ static const struct xoadc_channel pm8921_xoadc_channels[] = {
 	XOADC_CHAN(VPH_PWR, 0x00, 0x04, IIO_VOLTAGE, 1, 3, SCALE_DEFAULT, AMUX_RSV1),
 	XOADC_CHAN(IBAT, 0x00, 0x05, IIO_VOLTAGE, 1, 1, SCALE_DEFAULT, AMUX_RSV1),
 	/* CHAN 6 & 7 (MPP1 & MPP2) are reserved for MPP channels on PM8921 */
-	XOADC_CHAN(BATT_THERM, 0x00, 0x08, IIO_TEMP, 1, 1, SCALE_THERM_100K_PULLUP, AMUX_RSV1),
+	/* The pack thermistor is referenced to BMS_CSP on PM8921 */
+	XOADC_CHAN(BATT_THERM, 0x00, 0x08, IIO_TEMP, 1, 1, SCALE_THERM_100K_PULLUP, AMUX_RSV2),
 	XOADC_CHAN(BATT_ID, 0x00, 0x09, IIO_VOLTAGE, 1, 1, SCALE_DEFAULT, AMUX_RSV1),
 	XOADC_CHAN(USB_VBUS, 0x00, 0x0a, IIO_VOLTAGE, 1, 4, SCALE_DEFAULT, AMUX_RSV1),
 	XOADC_CHAN(DIE_TEMP, 0x00, 0x0b, IIO_TEMP, 1, 1, SCALE_PMIC_THERM, AMUX_RSV1),
@@ -613,6 +614,8 @@ static int pm8xxx_calibrate_device(struct pm8xxx_xoadc *adc)
 
 	dev_info(adc->dev, "absolute calibration dx = %d uV, dy = %d units\n",
 		 VADC_ABSOLUTE_RANGE_UV, adc->graph[VADC_CALIB_ABSOLUTE].dy);
+	dev_dbg(adc->dev, "calibration 1250mV = %u, 625mV = %u, gnd = %u\n",
+		read_1250v, read_0625v, adc->graph[VADC_CALIB_ABSOLUTE].gnd);
 
 	/* Ratiometric calibration */
 	ch = pm8xxx_get_channel(adc, PM8XXX_CHANNEL_MUXOFF);
@@ -780,6 +783,8 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
 	ch->calibration = VADC_CALIB_ABSOLUTE;
 	/* Everyone seems to use default ("type 2") decimation */
 	ch->decimation = VADC_DEF_DECIMATION;
+	/* every conversion is taken against the reference of the channel */
+	ch->amux_ip_rsv = hwchan->amux_ip_rsv;
 
 	if (!fwnode_property_read_u32(fwnode, "qcom,ratiometric", &rsv)) {
 		ch->calibration = VADC_CALIB_RATIOMETRIC;
@@ -791,6 +796,7 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
 			dev_err(dev, "%s invalid RSV value %d\n", name, rsv);
 			return -EINVAL;
 		}
+		ch->amux_ip_rsv = rsv;
 	}
 
 	/* Optional decimation, if omitted we use the default */

@@ -33,7 +33,7 @@ properties:
     maxItems: 1
 
   interrupts:
-    maxItems: 11
+    maxItems: 12
 
   interrupt-names:
     items:
@@ -45,35 +45,41 @@ properties:
       - const: chg-done
       - const: chg-fail
       - const: vbat-det
+      - const: vbatdet-low
       - const: wdog
       - const: batt-inserted
       - const: chg-hot
 
   qcom,max-voltage-mv:
+    $ref: /schemas/types.yaml#/definitions/uint32
     description: Battery float voltage in millivolts.
     minimum: 3400
     maximum: 4500
     default: 4200
 
   qcom,resume-voltage-delta-mv:
+    $ref: /schemas/types.yaml#/definitions/uint32
     description: |
       Voltage drop below the float voltage that restarts charging once the
       battery has been fully charged, in millivolts.
     default: 20
 
   qcom,term-current-ma:
+    $ref: /schemas/types.yaml#/definitions/uint32
     description: End of charge current in milliamps.
     minimum: 50
     maximum: 200
     default: 100
 
   qcom,max-charge-current-ma:
+    $ref: /schemas/types.yaml#/definitions/uint32
     description: Maximum battery charge current in milliamps.
     minimum: 325
     maximum: 2000
     default: 1000
 
   qcom,usb-current-limit-ma:
+    $ref: /schemas/types.yaml#/definitions/uint32
     description: |
       Default USB input current limit in milliamps.  It can be changed at
       runtime through the "input_current_limit" property of the registered
@@ -81,6 +87,7 @@ properties:
     default: 500
 
   qcom,safety-time-min:
+    $ref: /schemas/types.yaml#/definitions/uint32
     description: Maximum total charge time in minutes.
     minimum: 4
     maximum: 512
@@ -117,13 +124,14 @@ examples:
                                   <&pmic 21 IRQ_TYPE_EDGE_RISING>,
                                   <&pmic 20 IRQ_TYPE_EDGE_RISING>,
                                   <&pmic 45 IRQ_TYPE_EDGE_RISING>,
+                                  <&pmic 12 IRQ_TYPE_EDGE_BOTH>,
                                   <&pmic 9 IRQ_TYPE_EDGE_RISING>,
                                   <&pmic 13 IRQ_TYPE_EDGE_BOTH>,
                                   <&pmic 29 IRQ_TYPE_EDGE_RISING>;
             interrupt-names = "chg-gone", "batt-temp-ok", "batt-hot",
                               "batt-cold", "fast-chg", "chg-done",
-                              "chg-fail", "vbat-det", "wdog",
-                              "batt-inserted", "chg-hot";
+                              "chg-fail", "vbat-det", "vbatdet-low",
+                              "wdog", "batt-inserted", "chg-hot";
 
             qcom,max-voltage-mv = <4200>;
             qcom,max-charge-current-ma = <1000>;

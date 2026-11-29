@@ -112,6 +112,16 @@ patternProperties:
           4 = XOADC_GND/XOADC_GND
           5 = XOADC_VREF/XOADC_GND
 
+      qcom,pullup-ohms:
+        $ref: /schemas/types.yaml#/definitions/uint32-array
+        maxItems: 1
+        description: |
+          Bias resistor of a thermistor channel, in ohms.  The voltage to
+          temperature conversion of the driver assumes the thermistor is
+          biased from the reference rail by 100 kOhm; boards that use
+          another resistor give the value here so the measurement can be
+          turned back into a resistance before it is converted.
+
     additionalProperties: false
 
     required:

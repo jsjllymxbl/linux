@@ -754,31 +754,59 @@
  * board file (arch/arm/mach-msm/board-aries-pmic.c).
  */
 /*
- * Battery of the Mi 2: a 2000 mAh single cell pack that the PMIC charges
- * to 4.2 V.  The OCV table is the 25 degree Celsius one of the vendor
- * battery profile (arch/arm/mach-msm/bms-batterydata.c of the msm8960
- * kernel), which the PMIC BMS uses to derive the state of charge.
+ * Battery of the Mi 2: the original BM20 pack, a 4.2 V single cell rated
+ * 1930 mAh minimum and 2000 mAh typical.  The OCV table and the internal
+ * resistance are the 25 degree Celsius column of the sony profile of the
+ * vendor driver (arch/arm/mach-msm/bms-batterydata-sony.c).
+ *
+ * The design capacity is the full charge of that profile at 25 degrees,
+ * 1943 mAh, because its percentages are relative to it.
  */
 / {
 	aries_battery: battery {
 		compatible = "simple-battery";
 
 		voltage-min-design-microvolt = <3400000>;
-		charge-full-design-microamp-hours = <2000000>;
+		charge-full-design-microamp-hours = <1943000>;
 		constant-charge-voltage-max-microvolt = <4200000>;
-		factory-internal-resistance-micro-ohms = <236000>;
+		factory-internal-resistance-micro-ohms = <159000>;
 
 		ocv-capacity-celsius = <25>;
 		ocv-capacity-table-0 =
-			      <4163000 100>, <4108000 95>, <4069000 90>, <4019000 85>,
-			      <3981000 80>, <3954000 75>, <3925000 70>, <3898000 65>,
-			      <3853000 60>, <3825000 55>, <3804000 50>, <3790000 45>,
-			      <3778000 40>, <3771000 35>, <3766000 30>, <3756000 25>,
-			      <3734000 20>, <3696000 15>, <3682000 10>, <3680000 9>,
-			      <3679000 8>, <3676000 7>, <3667000 6>, <3640000 5>,
-			      <3596000 4>, <3537000 3>, <3459000 2>, <3340000 1>,
-			      <3000000 0>;
+			      <4167000 100>, <4094000 95>, <4051000 90>, <4009000 85>,
+			      <3975000 80>, <3944000 75>, <3913000 70>, <3879000 65>,
+			      <3850000 60>, <3827000 55>, <3809000 50>, <3793000 45>,
+			      <3780000 40>, <3771000 35>, <3762000 30>, <3749000 25>,
+			      <3730000 20>, <3703000 15>, <3669000 10>, <3664000 9>,
+			      <3659000 8>, <3651000 7>, <3638000 6>, <3613000 5>,
+			      <3572000 4>, <3516000 3>, <3444000 2>, <3347000 1>,
+			      <3200000 0>;
 	};
+};
+
+&pm8921_xoadc {
+	/* S4 is the always-on 1.8 V rail that also feeds the other ADC users */
+	xoadc-ref-supply = <&pm8921_s4>;
+};
+
+&usb_vbus {
+	label = "usb-vbus";
+};
+
+&vph_pwr {
+	label = "vph-pwr";
+};
+
+&vbat {
+	label = "vbat";
+};
+
+&batt_therm {
+	label = "batt-therm";
+};
+
+&batt_id {
+	label = "batt-id";
 };
 
 &pm8921_bms {

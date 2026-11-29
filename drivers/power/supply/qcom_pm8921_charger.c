@@ -39,6 +39,8 @@
 
 #define PM8921_CHG_HWREV		0x002
 #define PM8921_CHG_HWREV_2		0x0e8
+/* PMIC temp region, also used by the BMS to save the last state of charge */
+#define PM8921_TEMP_SOC_STORAGE		0x107
 
 #define PM8921_PBL_ACCESS2		0x005
 #define PM8921_SYS_CONFIG_2		0x007
@@ -110,7 +112,7 @@
 #define CHG_TCHG_STEP			4
 #define CHG_TCHG_MASK			0x7f
 
-/* charger FSM states, only the low nibble is readable */
+/* charger FSM states: low nibble from bank 7, high bit from bank 4 */
 #define FSM_STATE_OFF			0
 #define FSM_STATE_ON_CHG_HIGHL		1
 #define FSM_STATE_ATC			2
@@ -123,6 +125,16 @@
 #define FSM_STATE_CHG_FAIL		9
 #define FSM_STATE_EOC			10
 #define FSM_STATE_ON_CHG_VREGOK		11
+#define FSM_STATE_BATFETDET_START	12
+#define FSM_STATE_ATC_PAUSE		13
+#define FSM_STATE_FAST_CHG_PAUSE	14
+#define FSM_STATE_TRKL_CHG_PAUSE	15
+#define FSM_STATE_BATFETDET_END		16
+#define FSM_STATE_ATC_2B		18
+#define FSM_STATE_START_BOOT		20
+#define FSM_STATE_FLCB_VREGOK		21
+#define FSM_STATE_FLCB			22
+#define FSM_STATE_MAX			23
 
 /* commands to read the FSM state out of the test register */
 #define CAPTURE_FSM_STATE_CMD		0xc2
@@ -144,6 +156,7 @@ enum pm8921_chg_irq_id {
 	PM8921_IRQ_CHG_DONE,
 	PM8921_IRQ_CHG_FAIL,
 	PM8921_IRQ_VBAT_DET,
+	PM8921_IRQ_VBATDET_LOW,
 	PM8921_IRQ_WDOG,
 	PM8921_IRQ_BATT_INSERTED,
 	PM8921_IRQ_CHG_HOT,
@@ -159,6 +172,7 @@ static const char *const pm8921_chg_irq_names[] = {
 	[PM8921_IRQ_CHG_DONE] = "chg-done",
 	[PM8921_IRQ_CHG_FAIL] = "chg-fail",
 	[PM8921_IRQ_VBAT_DET] = "vbat-det",
+	[PM8921_IRQ_VBATDET_LOW] = "vbatdet-low",
 	[PM8921_IRQ_WDOG] = "wdog",
 	[PM8921_IRQ_BATT_INSERTED] = "batt-inserted",
 	[PM8921_IRQ_CHG_HOT] = "chg-hot",
@@ -246,12 +260,14 @@ static int pm8921_chg_rt_status(struct pm8921_chg *chg, enum pm8921_chg_irq_id i
 
 /*
  * The battery charger FSM state is not mapped in the register space; it
- * has to be latched into CHG_TEST with the "capture" command and read
- * back from bank 7 of the test mux.
+ * has to be latched into CHG_TEST with the "capture" command.  The low
+ * nibble comes from bank 7 and the high bit from bank 4, as in the vendor
+ * driver.  Dropping the high bit confuses ATC_2B (18) with ATC (2), and
+ * START_BOOT/FLCB (20-22) with ATC_FAIL/DELAY/ON_CHG_AND_BAT.
  */
 static int pm8921_chg_get_fsm_state(struct pm8921_chg *chg)
 {
-	unsigned int val;
+	unsigned int val, high;
 	int ret;
 
 	ret = pm8921_chg_write(chg, PM8921_CHG_TEST, CAPTURE_FSM_STATE_CMD);
@@ -266,14 +282,15 @@ static int pm8921_chg_get_fsm_state(struct pm8921_chg *chg)
 	if (ret)
 		return ret;
 
-	/* restore the test mux */
-	pm8921_chg_write(chg, PM8921_CHG_TEST, READ_BANK_4);
+	ret = pm8921_chg_write(chg, PM8921_CHG_TEST, READ_BANK_4);
+	if (ret)
+		return ret;
 
-	/*
-	 * Only the low nibble carries the state, bit 4 is always set while
-	 * the charger runs (a FAST_CHG state reads back as 0x17).
-	 */
-	return val & 0x0f;
+	ret = pm8921_chg_read(chg, PM8921_CHG_TEST, &high);
+	if (ret)
+		return ret;
+
+	return (val & 0x0f) | ((high & 0x01) << 4);
 }
 
 /*
@@ -356,7 +373,7 @@ static unsigned int pm8921_chg_get_iusb_max(struct pm8921_chg *chg)
 
 static int pm8921_chg_hw_init(struct pm8921_chg *chg)
 {
-	unsigned int hwrev, hwrev2, fsm;
+	unsigned int hwrev, hwrev2, fsm, val;
 	int ret;
 
 	pm8921_chg_force_19p2mhz(chg);
@@ -418,11 +435,15 @@ static int pm8921_chg_hw_init(struct pm8921_chg *chg)
 	if (ret)
 		return ret;
 
-	/* battery temperature comparators, "high" cold/hot thresholds */
+	/*
+	 * Battery temperature comparators.  The aries board file selects
+	 * the "high" cold threshold but leaves the hot threshold low, so
+	 * bit 0 must stay clear here.
+	 */
 	ret = pm8921_chg_masked_write(chg, PM8921_CHG_CNTRL_2,
 				      CHG_BAT_TEMP_DIS | BATT_TEMP_THR_COLD |
 				      BATT_TEMP_THR_HOT,
-				      BATT_TEMP_THR_COLD | BATT_TEMP_THR_HOT);
+				      BATT_TEMP_THR_COLD);
 	if (ret)
 		return ret;
 
@@ -454,9 +475,22 @@ static int pm8921_chg_hw_init(struct pm8921_chg *chg)
 	pm8921_chg_write(chg, PM8921_CHG_BUCK_CTRL_TEST3, 0xd9);
 	pm8921_chg_write(chg, PM8921_CHG_BUCK_CTRL_TEST3, 0x91);
 
-	/* keep the battery thermistor reference on, it also works as a
-	 * "battery was not removed" marker for the boot loader
+	/*
+	 * The boot loader forces the thermistor reference on while a pack
+	 * is connected.  If it is off now the pack was removed at some
+	 * point, so the state of charge left in the PMIC is stale and the
+	 * BMS must not use it as an anchor.
+	 *
+	 * The BMS takes that decision at its own probe; this only clears
+	 * the store for the case where the charger happens to probe first.
 	 */
+	ret = pm8921_chg_read(chg, PM8921_CHG_CNTRL, &val);
+	if (ret)
+		return ret;
+	if (!(val & VREF_BATT_THERM_FORCE_ON))
+		pm8921_chg_write(chg, PM8921_TEMP_SOC_STORAGE, 0);
+
+	/* keep the battery thermistor reference on from now on */
 	ret = pm8921_chg_masked_write(chg, PM8921_CHG_CNTRL,
 				      VREF_BATT_THERM_FORCE_ON,
 				      VREF_BATT_THERM_FORCE_ON);
@@ -513,10 +547,15 @@ static const int pm8921_chg_fsm_status[] = {
 	[FSM_STATE_CHG_FAIL]		= POWER_SUPPLY_STATUS_DISCHARGING,
 	[FSM_STATE_EOC]			= POWER_SUPPLY_STATUS_FULL,
 	[FSM_STATE_ON_CHG_VREGOK]	= POWER_SUPPLY_STATUS_NOT_CHARGING,
-	[12]				= POWER_SUPPLY_STATUS_UNKNOWN,
-	[13]				= POWER_SUPPLY_STATUS_NOT_CHARGING,
-	[14]				= POWER_SUPPLY_STATUS_NOT_CHARGING,
-	[15]				= POWER_SUPPLY_STATUS_NOT_CHARGING,
+	[FSM_STATE_BATFETDET_START]	= POWER_SUPPLY_STATUS_UNKNOWN,
+	[FSM_STATE_ATC_PAUSE]		= POWER_SUPPLY_STATUS_NOT_CHARGING,
+	[FSM_STATE_FAST_CHG_PAUSE]	= POWER_SUPPLY_STATUS_NOT_CHARGING,
+	[FSM_STATE_TRKL_CHG_PAUSE]	= POWER_SUPPLY_STATUS_NOT_CHARGING,
+	[FSM_STATE_BATFETDET_END]	= POWER_SUPPLY_STATUS_UNKNOWN,
+	[FSM_STATE_ATC_2B]		= POWER_SUPPLY_STATUS_CHARGING,
+	[FSM_STATE_START_BOOT]		= POWER_SUPPLY_STATUS_NOT_CHARGING,
+	[FSM_STATE_FLCB_VREGOK]		= POWER_SUPPLY_STATUS_NOT_CHARGING,
+	[FSM_STATE_FLCB]		= POWER_SUPPLY_STATUS_NOT_CHARGING,
 };
 
 static bool pm8921_chg_is_hot(struct pm8921_chg *chg)
@@ -564,6 +603,7 @@ static int pm8921_chg_charge_type(struct pm8921_chg *chg)
 	case FSM_STATE_TRKL_CHG:
 		return POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
 	case FSM_STATE_ATC:
+	case FSM_STATE_ATC_2B:
 	case FSM_STATE_ON_CHG_AND_BAT:
 		return POWER_SUPPLY_CHARGE_TYPE_STANDARD;
 	default:
@@ -730,6 +770,25 @@ static irqreturn_t pm8921_chg_isr(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static irqreturn_t pm8921_chg_vbatdet_low_isr(int irq, void *data)
+{
+	struct pm8921_chg *chg = data;
+
+	/*
+	 * VBATDET_LOW going high means the pack fell below the restart
+	 * threshold.  The vendor driver re-enables the charge FSM here.
+	 */
+	if (pm8921_chg_rt_status(chg, PM8921_IRQ_VBATDET_LOW) == 1) {
+		mutex_lock(&chg->lock);
+		pm8921_chg_masked_write(chg, PM8921_CHG_CNTRL_3, CHG_EN, CHG_EN);
+		mutex_unlock(&chg->lock);
+	}
+
+	pm8921_chg_notify(chg);
+
+	return IRQ_HANDLED;
+}
+
 static irqreturn_t pm8921_chg_wdog_isr(int irq, void *data)
 {
 	struct pm8921_chg *chg = data;
@@ -873,6 +932,8 @@ static int pm8921_chg_probe(struct platform_device *pdev)
 			handler = pm8921_chg_wdog_isr;
 		else if (i == PM8921_IRQ_CHG_GONE)
 			handler = pm8921_chg_chg_gone_isr;
+		else if (i == PM8921_IRQ_VBATDET_LOW)
+			handler = pm8921_chg_vbatdet_low_isr;
 
 		ret = devm_request_threaded_irq(&pdev->dev, chg->irqs[i], NULL,
 						handler, IRQF_ONESHOT,

@@ -199,6 +199,9 @@ static int led_bl_probe(struct platform_device *pdev)
 
 	memset(&props, 0, sizeof(struct backlight_properties));
 	props.type = BACKLIGHT_RAW;
+	/* A brightness-levels table is a board-specific perceptual curve. */
+	props.scale = priv->levels ? BACKLIGHT_SCALE_NON_LINEAR :
+		      BACKLIGHT_SCALE_LINEAR;
 	props.max_brightness = priv->max_brightness;
 	props.brightness = priv->default_brightness;
 	props.power = (priv->default_brightness > 0) ? BACKLIGHT_POWER_OFF :

@@ -44,6 +44,14 @@ properties:
   interrupt-controller: true
 
 patternProperties:
+  "battery-monitor@[0-9a-f]+$":
+    type: object
+    $ref: /schemas/power/supply/qcom,pm8921-bms.yaml#
+
+  "charger@[0-9a-f]+$":
+    type: object
+    $ref: /schemas/power/supply/qcom,pm8921-charger.yaml#
+
   "gpio@[0-9a-f]+$":
     type: object
     $ref: /schemas/pinctrl/qcom,pmic-gpio.yaml#

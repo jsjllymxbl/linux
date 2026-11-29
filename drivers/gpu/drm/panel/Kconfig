@@ -816,6 +816,7 @@ config DRM_PANEL_XIAOMI_ARIES_720P
 	tristate "Xiaomi Mi 2 (aries) 720x1280 DSI panel"
 	depends on OF
 	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
 	help
 	  Say Y here if you want to enable support for the 4.3" 720x1280
 	  panel with a Renesas MCAP-family controller used in the Xiaomi Mi 2

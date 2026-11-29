@@ -34,10 +34,10 @@
  * gradually fades the panel to black.
  */
 
+#include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/kernel.h>
-#include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
@@ -140,9 +140,6 @@ struct aries_720p {
 	struct gpio_desc *reset_gpio;	/* PM8921 GPIO25, DISP_RESET_N, active low */
 	struct gpio_desc *lcd_id_gpio;	/* PM8921 GPIO12, LCD_ID_DET */
 
-	struct led_classdev *backlight;	/* LM3530 "lcd-backlight" */
-	unsigned int saved_brightness;	/* brightness before the last blank */
-
 	struct mutex mutex; /* protects ->prepared */
 	bool prepared;
 
@@ -193,40 +190,6 @@ static int aries_720p_send_cmds(struct aries_720p *ctx,
 	}
 
 	return 0;
-}
-
-/*
- * The LM3530 holds its EN pin (PM8921 GPIO13) high for as long as its LED
- * brightness is non-zero, independently of the DSI/panel state.  Downstream
- * clears the brightness in the panel off path; do the same here so that a
- * DPMS-off does not leave the backlight on.  LM3530 only implements
- * .brightness_set, so use led_set_brightness() to actually program it.
- */
-static void aries_720p_backlight_off(struct aries_720p *ctx)
-{
-	unsigned int brightness;
-
-	if (!ctx->backlight)
-		return;
-
-	brightness = ctx->backlight->brightness;
-	if (!brightness)
-		return;
-
-	ctx->saved_brightness = brightness;
-	led_set_brightness(ctx->backlight, LED_OFF);
-}
-
-static void aries_720p_backlight_restore(struct aries_720p *ctx)
-{
-	if (!ctx->backlight || !ctx->saved_brightness)
-		return;
-
-	/* Do not override a brightness change made while the screen was off. */
-	if (!ctx->backlight->brightness)
-		led_set_brightness(ctx->backlight, ctx->saved_brightness);
-
-	ctx->saved_brightness = 0;
 }
 
 /*
@@ -293,7 +256,8 @@ out:
 	return ret;
 
 err_poweroff:
-	aries_720p_backlight_off(ctx);
+	/* The initramfs may already have turned the backlight on. */
+	backlight_disable(ctx->panel.backlight);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	regulator_disable(ctx->vsp);
 	usleep_range(10000, 11000);
@@ -315,7 +279,7 @@ static int aries_720p_unprepare(struct drm_panel *panel)
 		return 0;
 	}
 
-	aries_720p_backlight_off(ctx);
+	/* drm_panel_disable() has already turned the backlight off. */
 
 	/* assert reset: DISP_RESET_N physical low */
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
@@ -377,26 +341,11 @@ static int aries_720p_enable(struct drm_panel *panel)
 
 	/*
 	 * Right after the soft reset the DSI engine can push a few frames of
-	 * garbage until the MDP has handed it valid pixels.  Keep the
-	 * backlight off across that window so the noise is never visible.
+	 * garbage until the MDP has handed it valid pixels.  Wait here: the
+	 * generic drm_panel_enable() turns the backlight on only after this
+	 * callback returns, so the noise is never visible.
 	 */
 	msleep(100);
-	aries_720p_backlight_restore(ctx);
-
-	return 0;
-}
-
-/*
- * disable() runs while the DSI video engine is still streaming, so no DCS
- * command is sent here (that would wedge the APQ8064 command engine and
- * hang the (pre)suspend path).  Turning the LM3530 off is safe: it only
- * touches its enable GPIO and I2C brightness register.
- */
-static int aries_720p_disable(struct drm_panel *panel)
-{
-	struct aries_720p *ctx = to_aries_720p(panel);
-
-	aries_720p_backlight_off(ctx);
 
 	return 0;
 }
@@ -423,7 +372,6 @@ static const struct drm_panel_funcs aries_720p_panel_funcs = {
 	.prepare = aries_720p_prepare,
 	.unprepare = aries_720p_unprepare,
 	.enable = aries_720p_enable,
-	.disable = aries_720p_disable,
 	.get_modes = aries_720p_get_modes,
 };
 
@@ -465,10 +413,9 @@ static int aries_720p_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->lcd_id_gpio),
 				     "failed to get lcd-id-gpios\n");
 
-	ctx->backlight = devm_led_get(dev, "backlight");
-	if (IS_ERR(ctx->backlight))
-		return dev_err_probe(dev, PTR_ERR(ctx->backlight),
-				     "failed to get backlight LED\n");
+	ret = drm_panel_of_backlight(&ctx->panel);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get backlight\n");
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;

@@ -42,6 +42,10 @@
 /* survives a reboot: the PMIC stays powered as long as the pack is in */
 #define PM8921_BMS_SOC_STORAGE		0x107
 
+/* the forced thermistor reference of CHG_CNTRL survives as long as the pack */
+#define PM8921_CHG_CNTRL		0x204
+#define PM8921_CHG_VREF_BATT_THERM	BIT(7)
+
 /* BMS_CONTROL */
 #define BMS_EN				BIT(7)
 #define BMS_MODE			BIT(6)
@@ -53,15 +57,22 @@
 
 /* BMS_TOLERANCES */
 #define BMS_IBAT_TOL_MASK		0x0f
-#define BMS_IBAT_TOL_DEFAULT		0x03
 #define BMS_OCV_TOL_MASK		0xf0
 #define BMS_OCV_TOL_DEFAULT		0x20
 
 /* quantities that can be selected in BMS_CONTROL */
+#define BMS_SELECT_LAST_GOOD_OCV	5
 #define BMS_SELECT_VSENSE_AVG		6
 #define BMS_SELECT_VBATT_AVG		7
 #define BMS_SELECT_CC_MSB		3
 #define BMS_SELECT_CC_LSB		4
+
+/*
+ * The power-on OCV sample is taken before the MBG has settled.  The
+ * downstream driver drops 51 raw counts from it, about 15 mV at the
+ * battery after the 1/3 divider.
+ */
+#define BMS_PON_OCV_RAW_ADJUST		51
 
 /*
  * The BMS publishes the battery voltage as a 16 bit code with an
@@ -87,14 +98,22 @@
 #define BMS_CC_UA_DIV			10000000
 
 #define BMS_FORCE_MEASURE_DELAY_MS	20
+#define BMS_S1_DELAY_DEFAULT		0x0b
 #define BMS_POLL_INTERVAL_MS		30000
+
+/*
+ * The vendor driver widens the current tolerance while the charger is
+ * idle so the output registers are not refreshed by tiny current steps.
+ */
+#define BMS_IBAT_TOL_NOCHARGE		0x0f
+#define BMS_IBAT_TOL_CHARGING		0x03
 
 /* below this current the pack is considered at rest */
 #define BMS_REST_CURRENT_UA		50000
 /* deviation from the open circuit voltage estimate that re-anchors it */
 #define BMS_REANCHOR_PERCENT		10
 /* a stored capacity further than this from the voltage is not trusted */
-#define BMS_STORED_SOC_TOLERANCE	30
+#define BMS_STORED_SOC_TOLERANCE	20
 /* 0xff marks an empty pack, 0 means that nothing is stored */
 #define BMS_SOC_STORAGE_EMPTY		0xff
 
@@ -108,7 +127,8 @@
  * @work:	periodic sampler
  * @volt_uv:	last sampled battery voltage
  * @curr_ua:	last sampled battery current, positive while charging
- * @ocv_uv:	open circuit voltage derived from @volt_uv and @curr_ua
+ * @ocv_uv:	open circuit voltage latched by the BMS at rest
+ * @ocv_corrected: whether the power-on OCV sample has been corrected
  * @cc:		coulomb counter of the last sample
  * @charge_anchor_uah:	charge of the pack when the counter was anchored
  * @cc_anchor:	counter value at the anchor
@@ -129,6 +149,8 @@ struct pm8921_bms {
 	int			volt_uv;
 	int			curr_ua;
 	int			ocv_uv;
+	bool			ocv_corrected;
+	bool			charging;
 
 	s32			cc;
 	s64			charge_anchor_uah;
@@ -172,9 +194,9 @@ static int pm8921_bms_read_output(struct pm8921_bms *bms, unsigned int type,
  * output registers have to be held while they are read.
  */
 static int pm8921_bms_sample(struct pm8921_bms *bms, int *volt_uv,
-			     int *curr_ua, s32 *cc)
+			     int *curr_ua, int *ocv_raw, s32 *cc)
 {
-	u16 vbat_raw, vsense_raw, msb, lsb;
+	u16 vbat_raw, vsense_raw, ocv, msb, lsb;
 	s64 uv;
 	int ret, curr;
 
@@ -205,6 +227,10 @@ static int pm8921_bms_sample(struct pm8921_bms *bms, int *volt_uv,
 	if (ret)
 		goto out_release;
 
+	ret = pm8921_bms_read_output(bms, BMS_SELECT_LAST_GOOD_OCV, &ocv);
+	if (ret)
+		goto out_release;
+
 	ret = pm8921_bms_read_output(bms, BMS_SELECT_CC_MSB, &msb);
 	if (ret)
 		goto out_release;
@@ -216,6 +242,7 @@ static int pm8921_bms_sample(struct pm8921_bms *bms, int *volt_uv,
 	regmap_update_bits(bms->map, PM8921_BMS_CONTROL, BMS_HOLD_OUTPUT, 0);
 	regmap_update_bits(bms->map, PM8921_BMS_CONTROL,
 			   BMS_MODE | BMS_EN_VBAT, 0);
+	regmap_write(bms->map, PM8921_BMS_S1_DELAY, BMS_S1_DELAY_DEFAULT);
 	mutex_unlock(&bms->lock);
 
 	uv = div_s64((s64)((int)vbat_raw - BMS_VBATT_CODE_OFFSET) *
@@ -230,6 +257,19 @@ static int pm8921_bms_sample(struct pm8921_bms *bms, int *volt_uv,
 	/* the sense voltage is positive while the pack is being discharged */
 	*curr_ua = -curr;
 
+	/*
+	 * The first OCV latched at power on is taken before the MBG has
+	 * settled and reads about 15 mV too high on PM8921.  Only correct
+	 * that sample; later ones are taken with the pack at rest.
+	 */
+	if (!bms->ocv_corrected) {
+		ocv = max_t(u16, ocv, BMS_VBATT_CODE_OFFSET +
+			    BMS_PON_OCV_RAW_ADJUST);
+		ocv -= BMS_PON_OCV_RAW_ADJUST;
+		bms->ocv_corrected = true;
+	}
+	*ocv_raw = ocv;
+
 	*cc = (s32)(((u32)msb << 16) | lsb);
 
 	return 0;
@@ -239,6 +279,7 @@ out_release:
 out_clear_mode:
 	regmap_update_bits(bms->map, PM8921_BMS_CONTROL,
 			   BMS_MODE | BMS_EN_VBAT, 0);
+	regmap_write(bms->map, PM8921_BMS_S1_DELAY, BMS_S1_DELAY_DEFAULT);
 out_unlock:
 	mutex_unlock(&bms->lock);
 
@@ -281,6 +322,28 @@ static void pm8921_bms_store_capacity(struct pm8921_bms *bms, int capacity)
 	regmap_write(bms->map, PM8921_BMS_SOC_STORAGE, val);
 }
 
+/*
+ * A clear thermistor reference bit means the pack was out of the phone, so
+ * the stored capacity belongs to another pack.  The charger clears the
+ * store as well, but it probes after the BMS.
+ */
+static int pm8921_bms_stored_capacity(struct pm8921_bms *bms)
+{
+	unsigned int val;
+
+	if (regmap_read(bms->map, PM8921_CHG_CNTRL, &val))
+		return pm8921_bms_read_stored_capacity(bms);
+
+	if (!(val & PM8921_CHG_VREF_BATT_THERM)) {
+		dev_info(bms->dev,
+			 "battery pack was swapped, dropping the stored state of charge\n");
+		regmap_write(bms->map, PM8921_BMS_SOC_STORAGE, 0);
+		return -EINVAL;
+	}
+
+	return pm8921_bms_read_stored_capacity(bms);
+}
+
 static void pm8921_bms_anchor(struct pm8921_bms *bms, int percent)
 {
 	struct power_supply_battery_info *info = bms->batt_psy->battery_info;
@@ -311,11 +374,12 @@ static void pm8921_bms_update(struct pm8921_bms *bms)
 {
 	struct power_supply_battery_info *info = bms->batt_psy->battery_info;
 	s64 charge, ocv;
-	int volt_uv, curr_ua, percent, capacity;
+	int volt_uv, curr_ua, ocv_raw, percent, capacity, status;
+	bool charging;
 	s32 cc;
 	int ret;
 
-	ret = pm8921_bms_sample(bms, &volt_uv, &curr_ua, &cc);
+	ret = pm8921_bms_sample(bms, &volt_uv, &curr_ua, &ocv_raw, &cc);
 	if (ret)
 		return;
 
@@ -326,28 +390,58 @@ static void pm8921_bms_update(struct pm8921_bms *bms)
 	if (!info)
 		return;
 
-	/*
-	 * Open circuit voltage of the pack: the internal resistance drops
-	 * the terminal voltage while discharging and raises it while
-	 * charging.
-	 */
-	ocv = volt_uv - div_s64((s64)curr_ua *
-				info->factory_internal_resistance_uohm,
-				1000000);
-	bms->ocv_uv = clamp_t(s64, ocv, 0, INT_MAX);
+	status = pm8921_bms_charger_property(POWER_SUPPLY_PROP_STATUS);
+	charging = status == POWER_SUPPLY_STATUS_CHARGING ||
+		   status == POWER_SUPPLY_STATUS_FULL;
+	if (charging != bms->charging) {
+		regmap_update_bits(bms->map, PM8921_BMS_TOLERANCES,
+				   BMS_IBAT_TOL_MASK,
+				   charging ? BMS_IBAT_TOL_CHARGING :
+					      BMS_IBAT_TOL_NOCHARGE);
+		bms->charging = charging;
+	}
 
-	percent = power_supply_batinfo_ocv2cap(info, bms->ocv_uv, 25);
-	if (percent < 0)
-		return;
+	/*
+	 * Use the OCV the BMS latches while the pack is at rest instead of
+	 * calculating one from the terminal voltage and an assumed internal
+	 * resistance.  The instantaneous correction follows every load step
+	 * and makes the estimate jump around (and even hit zero) when the
+	 * system wakes from suspend.
+	 */
+	ocv = div_s64((s64)((int)ocv_raw - BMS_VBATT_CODE_OFFSET) *
+		      BMS_CODE_UV_MUL, BMS_CODE_UV_DIV);
+	if (ocv_raw > BMS_VBATT_CODE_OFFSET)
+		bms->ocv_uv = clamp_t(s64, ocv * BMS_VBATT_DIV, 0, INT_MAX);
+
+	percent = ocv_raw > BMS_VBATT_CODE_OFFSET ?
+		  power_supply_batinfo_ocv2cap(info, bms->ocv_uv, 25) : -EINVAL;
 
 	if (!bms->anchored) {
-		if (bms->stored_capacity >= 0 &&
-		    abs(bms->stored_capacity - percent) < BMS_STORED_SOC_TOLERANCE)
+		/*
+		 * The coulomb counter keeps running while the device is off,
+		 * so the capacity left by the previous session is still a
+		 * good anchor for a short reboot.  The OCV latched at power
+		 * on is often taken before the pack has settled, especially
+		 * when a charger is already connected.  Prefer the stored
+		 * value when it agrees with the voltage, as the vendor
+		 * driver does, and reject it if the pack was changed.
+		 */
+		if (bms->stored_capacity >= 0 && percent >= 0 &&
+		    abs(bms->stored_capacity - percent) <
+		    BMS_STORED_SOC_TOLERANCE) {
+			dev_dbg(bms->dev, "using stored capacity %d%% (OCV %d%%)\n",
+				bms->stored_capacity, percent);
 			pm8921_bms_anchor(bms, bms->stored_capacity);
-		else
+		} else if (percent >= 0) {
 			pm8921_bms_anchor(bms, percent);
-	} else if (pm8921_bms_charger_property(POWER_SUPPLY_PROP_STATUS) ==
-		   POWER_SUPPLY_STATUS_FULL) {
+		} else if (bms->stored_capacity >= 0) {
+			pm8921_bms_anchor(bms, bms->stored_capacity);
+		} else {
+			return;
+		}
+	} else if (percent < 0) {
+		return;
+	} else if (status == POWER_SUPPLY_STATUS_FULL) {
 		/* the charge is done, the counter is at the top */
 		pm8921_bms_anchor(bms, 100);
 	} else if (abs(curr_ua) < BMS_REST_CURRENT_UA &&
@@ -489,9 +583,10 @@ static int pm8921_bms_hw_init(struct pm8921_bms *bms)
 	if (ret)
 		return ret;
 
+	/* the first sample decides whether the charger is running */
 	return regmap_update_bits(bms->map, PM8921_BMS_TOLERANCES,
 				  BMS_IBAT_TOL_MASK | BMS_OCV_TOL_MASK,
-				  BMS_IBAT_TOL_DEFAULT | BMS_OCV_TOL_DEFAULT);
+				  BMS_IBAT_TOL_NOCHARGE | BMS_OCV_TOL_DEFAULT);
 }
 
 static int pm8921_bms_probe(struct platform_device *pdev)
@@ -525,7 +620,7 @@ static int pm8921_bms_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	bms->stored_capacity = pm8921_bms_read_stored_capacity(bms);
+	bms->stored_capacity = pm8921_bms_stored_capacity(bms);
 	if (bms->stored_capacity >= 0)
 		dev_info(&pdev->dev, "state of charge of the last session: %d%%\n",
 			 bms->stored_capacity);

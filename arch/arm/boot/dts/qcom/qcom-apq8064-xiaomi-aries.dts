@@ -803,6 +803,9 @@
 
 &batt_therm {
 	label = "batt-therm";
+
+	/* R605 and R614, both from the reference rail to the thermistor */
+	qcom,pullup-ohms = <36500>;
 };
 
 &batt_id {

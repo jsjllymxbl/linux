@@ -24,6 +24,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/iio/consumer.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
@@ -145,10 +146,13 @@ struct pm8921_bms {
 
 	struct power_supply	*batt_psy;
 	struct delayed_work	work;
+	struct iio_channel	*temp_chan;
 
 	int			volt_uv;
 	int			curr_ua;
 	int			ocv_uv;
+	int			temp_mc;
+	bool			temp_valid;
 	bool			ocv_corrected;
 	bool			charging;
 
@@ -387,6 +391,16 @@ static void pm8921_bms_update(struct pm8921_bms *bms)
 	bms->curr_ua = curr_ua;
 	bms->cc = cc;
 
+	/* the pack thermistor hangs off the ADC of the PMIC, not of the BMS */
+	if (bms->temp_chan) {
+		int temp_mc;
+
+		if (!iio_read_channel_processed(bms->temp_chan, &temp_mc)) {
+			bms->temp_mc = temp_mc;
+			bms->temp_valid = true;
+		}
+	}
+
 	if (!info)
 		return;
 
@@ -507,6 +521,7 @@ static enum power_supply_property pm8921_bms_props[] = {
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_TEMP,
 };
 
 static int pm8921_bms_get_property(struct power_supply *psy,
@@ -558,6 +573,11 @@ static int pm8921_bms_get_property(struct power_supply *psy,
 		if (!info || !bms->anchored)
 			return -ENODATA;
 		val->intval = clamp_t(s64, bms->charge_uah, 0, INT_MAX);
+		return 0;
+	case POWER_SUPPLY_PROP_TEMP:
+		if (!bms->temp_valid)
+			return -ENODATA;
+		val->intval = bms->temp_mc;
 		return 0;
 	default:
 		return -EINVAL;
@@ -615,6 +635,16 @@ static int pm8921_bms_probe(struct platform_device *pdev)
 				       &bms->r_sense_mohm);
 	if (ret)
 		bms->r_sense_mohm = 10;
+
+	/* Optional pack thermistor, reported as the temperature of the pack */
+	bms->temp_chan = devm_iio_channel_get(&pdev->dev, "temp");
+	if (IS_ERR(bms->temp_chan)) {
+		ret = PTR_ERR(bms->temp_chan);
+		bms->temp_chan = NULL;
+		if (ret != -ENODEV)
+			return dev_err_probe(&pdev->dev, ret,
+					     "failed to get the pack thermistor\n");
+	}
 
 	ret = pm8921_bms_hw_init(bms);
 	if (ret)

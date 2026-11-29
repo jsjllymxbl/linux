@@ -443,6 +443,57 @@ static int qcom_vadc_scale_therm(const struct vadc_linear_graph *calib_graph,
 	return 0;
 }
 
+/**
+ * qcom_vadc_scale_therm_bias() - scale a thermistor with a board bias
+ * @calib_graph: calibration graph to use
+ * @prescale: channel prescaling
+ * @absolute: whether the channel is calibrated absolutely
+ * @adc_code: raw ADC code of the channel
+ * @pullup_ohms: bias resistor of the thermistor, 0 for the reference design
+ * @result_mdec: temperature in millidegrees Celsius
+ *
+ * The voltage to temperature table is the one of a 100 kOhm thermistor
+ * biased by a 100 kOhm resistor from the reference rail, where the pin
+ * sits at half the rail at 25 degrees.  Boards that bias the pack
+ * thermistor with another resistor reach a different voltage for the same
+ * temperature, so turn the measured voltage back into a resistance and
+ * onto the voltage this table expects.
+ */
+int qcom_vadc_scale_therm_bias(const struct vadc_linear_graph *calib_graph,
+			       const struct u32_fract *prescale,
+			       bool absolute, u16 adc_code,
+			       u32 pullup_ohms, int *result_mdec)
+{
+	s64 voltage = 0, resistance, scaled;
+	int ret;
+
+	if (!pullup_ohms)
+		return qcom_vadc_scale_therm(calib_graph, prescale, absolute,
+					     adc_code, result_mdec);
+
+	qcom_vadc_scale_calib(calib_graph, adc_code, absolute, &voltage);
+	if (absolute)
+		voltage = div64_s64(voltage, 1000);
+
+	/* an NTC from the pin to ground cannot reach the bias rail */
+	if (voltage < 0 || voltage >= VADC_THERM_BIAS_MV)
+		return -ERANGE;
+
+	resistance = div64_s64((s64)pullup_ohms * voltage,
+			       VADC_THERM_BIAS_MV - voltage);
+	scaled = div64_s64((s64)VADC_THERM_BIAS_MV * resistance,
+			   100000 + resistance);
+
+	ret = qcom_vadc_map_voltage_temp(adcmap_100k_104ef_104fb,
+					 ARRAY_SIZE(adcmap_100k_104ef_104fb),
+					 scaled, result_mdec);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+EXPORT_SYMBOL(qcom_vadc_scale_therm_bias);
+
 static int qcom_vadc_scale_die_temp(const struct vadc_linear_graph *calib_graph,
 				    const struct u32_fract *prescale,
 				    bool absolute,

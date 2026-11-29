@@ -375,6 +375,7 @@ static const struct xoadc_channel pm8921_xoadc_channels[] = {
  * @decimation: 0,1,2,3
  * @amux_ip_rsv: ratiometric scale value if using ratiometric
  * calibration: 0, 1, 2, 4, 5.
+ * @pullup_ohms: bias resistor of a thermistor channel, 0 for the table default
  */
 struct pm8xxx_chan_info {
 	const char *label;
@@ -382,6 +383,7 @@ struct pm8xxx_chan_info {
 	enum vadc_calibration calibration;
 	u8 decimation:2;
 	u8 amux_ip_rsv:3;
+	u32 pullup_ohms;
 };
 
 /**
@@ -662,11 +664,20 @@ static int pm8xxx_read_raw(struct iio_dev *indio_dev,
 		if (ret)
 			return ret;
 
-		ret = qcom_vadc_scale(ch->hwchan->scale_fn_type,
-				      &adc->graph[ch->calibration],
-				      &ch->hwchan->prescale,
-				      (ch->calibration == VADC_CALIB_ABSOLUTE),
-				      adc_code, val);
+		if (ch->hwchan->scale_fn_type == SCALE_THERM_100K_PULLUP)
+			ret = qcom_vadc_scale_therm_bias(&adc->graph[ch->calibration],
+							 &ch->hwchan->prescale,
+							 ch->calibration ==
+							 VADC_CALIB_ABSOLUTE,
+							 adc_code,
+							 ch->pullup_ohms, val);
+		else
+			ret = qcom_vadc_scale(ch->hwchan->scale_fn_type,
+					      &adc->graph[ch->calibration],
+					      &ch->hwchan->prescale,
+					      (ch->calibration ==
+					       VADC_CALIB_ABSOLUTE),
+					      adc_code, val);
 		if (ret)
 			return ret;
 
@@ -798,6 +809,9 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
 		}
 		ch->amux_ip_rsv = rsv;
 	}
+
+	/* Optional bias resistor of a thermistor channel */
+	fwnode_property_read_u32(fwnode, "qcom,pullup-ohms", &ch->pullup_ohms);
 
 	/* Optional decimation, if omitted we use the default */
 	ret = fwnode_property_read_u32(fwnode, "qcom,decimation", &dec);

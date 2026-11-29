@@ -19,6 +19,8 @@
 
 #define VADC_ABSOLUTE_RANGE_UV			625000
 #define VADC_RATIOMETRIC_RANGE			1800
+/* bias rail of the pack thermistor the voltage to temperature table assumes */
+#define VADC_THERM_BIAS_MV			1800
 
 #define VADC_DEF_PRESCALING			0 /* 1:1 */
 #define VADC_DEF_DECIMATION			0 /* 512 */
@@ -139,6 +141,11 @@ int qcom_vadc_scale(enum vadc_scale_fn_type scaletype,
 		    const struct u32_fract *prescale,
 		    bool absolute,
 		    u16 adc_code, int *result_mdec);
+
+int qcom_vadc_scale_therm_bias(const struct vadc_linear_graph *calib_graph,
+			       const struct u32_fract *prescale,
+			       bool absolute, u16 adc_code,
+			       u32 pullup_ohms, int *result_mdec);
 
 struct qcom_adc5_scale_type {
 	int (*scale_fn)(const struct u32_fract *prescale,

@@ -37,6 +37,18 @@ properties:
       latched open circuit voltage into a state of charge.
     maxItems: 1
 
+  io-channels:
+    description: |
+      Channel of the pack thermistor, as reported by the ADC of the PMIC.
+      The BMS itself has no way to measure the temperature of the pack,
+      so the reading is taken from the ADC and published as the
+      temperature of the battery.
+    maxItems: 1
+
+  io-channel-names:
+    items:
+      - const: temp
+
 required:
   - compatible
   - reg

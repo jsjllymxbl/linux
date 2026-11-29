@@ -818,6 +818,10 @@
 	/* R621, the pack current sense resistor of the Mi 2 */
 	qcom,r-sense-mohm = <10>;
 	monitored-battery = <&aries_battery>;
+
+	/* the pack thermistor is channel 8 of the PMIC ADC */
+	io-channels = <&pm8921_xoadc 0 0x08>;
+	io-channel-names = "temp";
 };
 
 &pm8921_chg {

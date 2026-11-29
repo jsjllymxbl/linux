@@ -36,6 +36,7 @@
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 
 #define PM8921_CHG_HWREV		0x002
 #define PM8921_CHG_HWREV_2		0x0e8
@@ -106,6 +107,18 @@
 #define CHG_ITERM_MASK			0x0f
 
 #define CHG_WDOG_MASK			0x1f
+
+/*
+ * The temperature comparators of the PMIC only stop the charge cycle, so
+ * derate before that, as the vendor driver does: outside 0 to 45 degrees
+ * the charge current drops to 350 mA and the float voltage to 4.1 V
+ * (board-aries-pmic.c of the msm8960 kernel).
+ */
+#define CHG_JEITA_COOL_MC		0
+#define CHG_JEITA_WARM_MC		45000
+#define CHG_JEITA_IBAT_MA		350
+#define CHG_JEITA_VDD_MV		4100
+#define CHG_JEITA_POLL_MS		30000
 
 #define CHG_TCHG_MIN			4
 #define CHG_TCHG_MAX			512
@@ -204,6 +217,7 @@ struct pm8921_chg {
 	struct power_supply	*usb_psy;
 	struct extcon_dev	*edev;
 	struct notifier_block	usb_nb;
+	struct delayed_work	jeita_work;
 
 	int			irqs[PM8921_IRQ_MAX];
 
@@ -215,6 +229,7 @@ struct pm8921_chg {
 	unsigned int		safety_min;
 
 	bool			usb_online;
+	bool			jeita_reduced;
 };
 
 /*
@@ -355,6 +370,54 @@ static int pm8921_chg_set_iusb_max(struct pm8921_chg *chg, unsigned int ma)
 
 	return pm8921_chg_masked_write(chg, PM8921_PBL_ACCESS2,
 				       IUSB_MAX_MASK, code << IUSB_MAX_SHIFT);
+}
+
+/*
+ * Follow the temperature of the pack and derate the charge when it leaves
+ * its comfort window.  The reading comes from the battery monitor, which
+ * samples the pack thermistor of the PMIC ADC.
+ */
+static void pm8921_chg_jeita_work(struct work_struct *work)
+{
+	struct pm8921_chg *chg = container_of(to_delayed_work(work),
+					      struct pm8921_chg, jeita_work);
+	union power_supply_propval val;
+	struct power_supply *batt;
+	bool reduce;
+	int temp, ret;
+
+	batt = power_supply_get_by_name("pm8921-bms");
+	if (!batt)
+		goto out;
+
+	ret = power_supply_get_property(batt, POWER_SUPPLY_PROP_TEMP, &val);
+	power_supply_put(batt);
+	if (ret)
+		goto out;
+
+	temp = val.intval;
+	reduce = temp < CHG_JEITA_COOL_MC || temp > CHG_JEITA_WARM_MC;
+	dev_dbg(chg->dev, "pack at %d mC\n", temp);
+	if (reduce != chg->jeita_reduced) {
+		unsigned int mv = reduce ? CHG_JEITA_VDD_MV : chg->max_voltage_mv;
+		unsigned int ma = reduce ? CHG_JEITA_IBAT_MA : chg->ibat_max_ma;
+
+		mutex_lock(&chg->lock);
+		ret = pm8921_chg_set_voltage(chg, PM8921_CHG_VDD_MAX, mv);
+		if (!ret)
+			ret = pm8921_chg_set_current(chg, PM8921_CHG_IBAT_MAX, ma);
+		mutex_unlock(&chg->lock);
+
+		if (!ret) {
+			chg->jeita_reduced = reduce;
+			dev_info(chg->dev, "pack at %d mC, %s the charge limits\n",
+				 temp, reduce ? "derating" : "restoring");
+		}
+	}
+
+out:
+	queue_delayed_work(system_power_efficient_wq, &chg->jeita_work,
+			   msecs_to_jiffies(CHG_JEITA_POLL_MS));
 }
 
 static unsigned int pm8921_chg_get_iusb_max(struct pm8921_chg *chg)
@@ -964,6 +1027,10 @@ static int pm8921_chg_probe(struct platform_device *pdev)
 	dev_dbg(&pdev->dev, "USB %s, input limit %umA\n",
 		chg->usb_online ? "connected" : "disconnected", chg->iusb_max_ma);
 
+	INIT_DELAYED_WORK(&chg->jeita_work, pm8921_chg_jeita_work);
+	queue_delayed_work(system_power_efficient_wq, &chg->jeita_work,
+			   msecs_to_jiffies(CHG_JEITA_POLL_MS));
+
 	return 0;
 }
 
@@ -973,8 +1040,16 @@ static const struct of_device_id pm8921_chg_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, pm8921_chg_of_match);
 
+static void pm8921_chg_remove(struct platform_device *pdev)
+{
+	struct pm8921_chg *chg = platform_get_drvdata(pdev);
+
+	cancel_delayed_work_sync(&chg->jeita_work);
+}
+
 static struct platform_driver pm8921_chg_driver = {
 	.probe = pm8921_chg_probe,
+	.remove = pm8921_chg_remove,
 	.driver = {
 		.name = "pm8921-charger",
 		.of_match_table = pm8921_chg_of_match,

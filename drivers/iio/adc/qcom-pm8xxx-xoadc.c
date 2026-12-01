@@ -504,11 +504,11 @@ static int pm8xxx_read_channel_rsv(struct pm8xxx_xoadc *adc,
 	if (ret)
 		goto unlock;
 
-	/* Decimation factor */
-	ret = regmap_write(adc->map, ADC_ARB_USRP_DIG_PARAM,
-			   ADC_ARB_USRP_DIG_PARAM_SEL_SHIFT0 |
-			   ADC_ARB_USRP_DIG_PARAM_SEL_SHIFT1 |
-			   ch->decimation << ADC_DIG_PARAM_DEC_SHIFT);
+	/* Decimation factor, leave the undocumented SEL_SHIFT bits alone */
+	ret = regmap_update_bits(adc->map, ADC_ARB_USRP_DIG_PARAM,
+				 ADC_ARB_USRP_DIG_PARAM_DEC_RATE0 |
+				 ADC_ARB_USRP_DIG_PARAM_DEC_RATE1,
+				 ch->decimation << ADC_DIG_PARAM_DEC_SHIFT);
 	if (ret)
 		goto unlock;
 

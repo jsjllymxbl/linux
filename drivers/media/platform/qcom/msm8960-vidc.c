@@ -2375,6 +2375,28 @@ static int vidc_dec_emit_skipped(struct vidc_ctx *ctx, struct vb2_v4l2_buffer *s
 	return 0;
 }
 
+/*
+ * Does the bytes the firmware did not consume still hold a coded slice?  Some
+ * encoders put a parameter set, an SEI or filler after the last slice of an
+ * access unit, and those carry nothing to decode.
+ */
+static bool vidc_dec_tail_has_slice(const u8 *data, u32 size)
+{
+	u32 i;
+
+	for (i = 0; i + 3 < size; i++) {
+		u8 nal;
+
+		if (data[i] || data[i + 1] || data[i + 2] != 1)
+			continue;
+		nal = data[i + 3] & 0x1f;
+		if (nal >= 1 && nal <= 5)
+			return true;
+		i += 3;
+	}
+	return false;
+}
+
 static void vidc_dec_device_work(struct work_struct *work)
 {
 	static const struct v4l2_event source_change = {
@@ -2502,8 +2524,8 @@ static void vidc_dec_device_work(struct work_struct *work)
 		goto unlock;
 	}
 	ctx->dec_noop_runs = 0;
-	/* One complete access unit per OUTPUT buffer; reject unsupported output. */
-	if (result.consumed != size || (result.decode_status & 7) > 1 ||
+	/* Reject a result that decodes nothing, or consumes more than was given. */
+	if (result.consumed > size || (result.decode_status & 7) > 1 ||
 	    (result.decode_status & VIDC_DEC_DECODE_UNSUPPORTED) ||
 	    ((result.type & 7) < 1 || (result.type & 7) > 3)) {
 		dev_err(vidc->dev,
@@ -2512,6 +2534,16 @@ static void vidc_dec_device_work(struct work_struct *work)
 			result.decode_status, result.display_status);
 		ret = -EOPNOTSUPP;
 		goto failed;
+	}
+	/*
+	 * The firmware stops at the end of the last slice it knows.  Hand it the
+	 * rest of the buffer when another slice follows, otherwise the leftover
+	 * is a parameter set, an SEI or filler and is dropped with the buffer.
+	 */
+	if (result.consumed < size &&
+	    vidc_dec_tail_has_slice(input + result.consumed, size - result.consumed)) {
+		ctx->dec_offset += result.consumed;
+		goto unlock;
 	}
 	ret = vidc_dec_surface(ctx, result.decoded_y, result.decoded_c, &pixels);
 	if (ret)

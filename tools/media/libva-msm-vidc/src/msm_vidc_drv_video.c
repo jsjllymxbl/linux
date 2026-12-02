@@ -878,6 +878,28 @@ static VAStatus vidc_destroy_buffer(VADriverContextP ctx, VABufferID buffer_id)
 	return status;
 }
 
+static VAStatus vidc_buffer_info(VADriverContextP ctx, VABufferID buf_id,
+				VABufferType *type, unsigned int *size,
+				unsigned int *num_elements)
+{
+	struct vidc_driver *drv = vidc_drv(ctx);
+	struct vidc_vabuf *b;
+	VAStatus status = VA_STATUS_SUCCESS;
+
+	pthread_mutex_lock(&drv->lock);
+	b = vidc_get_buf(drv, buf_id);
+	if (!b) {
+		status = VA_STATUS_ERROR_INVALID_BUFFER;
+		goto out;
+	}
+	*type = b->type;
+	*size = b->size;
+	*num_elements = b->num;
+out:
+	pthread_mutex_unlock(&drv->lock);
+	return status;
+}
+
 static double vidc_now_ms(void)
 {
 	struct timespec t;
@@ -1639,6 +1661,7 @@ static void vidc_fill_vtable(struct VADriverVTable *vtable)
 	vtable->vaMapBuffer = vidc_map_buffer;
 	vtable->vaUnmapBuffer = vidc_unmap_buffer;
 	vtable->vaDestroyBuffer = vidc_destroy_buffer;
+	vtable->vaBufferInfo = vidc_buffer_info;
 	vtable->vaBeginPicture = vidc_begin_picture;
 	vtable->vaRenderPicture = vidc_render_picture;
 	vtable->vaEndPicture = vidc_end_picture;

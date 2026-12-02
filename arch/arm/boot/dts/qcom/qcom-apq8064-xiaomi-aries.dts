@@ -888,6 +888,23 @@
 	};
 };
 
+/* VED footswitch, its two AXI IOMMUs and the codec itself */
+&vidc {
+	status = "okay";
+};
+
+&vidc_pd {
+	status = "okay";
+};
+
+&vidc_iommu_a {
+	status = "okay";
+};
+
+&vidc_iommu_b {
+	status = "okay";
+};
+
 /*
  * GPU operating points.
  *

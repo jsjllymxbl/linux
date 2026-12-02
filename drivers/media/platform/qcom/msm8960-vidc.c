@@ -63,7 +63,15 @@
 #define VIDC_DEC_MIN_ARENA_WIDTH	256
 /* Largest supported coded size: 1920x1088 is 8160 macroblocks, level 4.0. */
 #define VIDC_DEC_MAX_WIDTH		1920
-#define VIDC_DEC_MAX_HEIGHT		1088
+/*
+ * Downstream stops at 1088 rows (DDL_MAX_FRAME_HEIGHT), but that is a limit of
+ * its software layer: portrait 1080p streams (1080x1920, the same macroblock
+ * count as 1920x1080) decode correctly in the firmware of this part.  The
+ * macroblock budget below is what actually bounds a picture.
+ */
+#define VIDC_DEC_MAX_HEIGHT		1920
+/* Level 4.0: 8160 macroblocks, i.e. 1920x1088 or 1088x1920. */
+#define VIDC_DEC_MAX_MBS		8160
 /* Upper bound for coherent DPB storage; the slot count follows from it. */
 #define VIDC_DEC_DPB_BUDGET		(56 * SZ_1M)
 /*
@@ -425,7 +433,8 @@ static bool vidc_decoder_geometry(u32 width, u32 height)
 {
 	return IS_ALIGNED(width, 16) && IS_ALIGNED(height, 16) &&
 	       width >= VIDC_MIN_WIDTH && width <= VIDC_DEC_MAX_WIDTH &&
-	       height >= VIDC_MIN_HEIGHT && height <= VIDC_DEC_MAX_HEIGHT;
+	       height >= VIDC_MIN_HEIGHT && height <= VIDC_DEC_MAX_HEIGHT &&
+	       (width / 16) * (height / 16) <= VIDC_DEC_MAX_MBS;
 }
 
 static bool vidc_dec_has_crop(const struct vidc_dec_info *info)

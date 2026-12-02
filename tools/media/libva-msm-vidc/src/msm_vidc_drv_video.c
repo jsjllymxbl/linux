@@ -83,6 +83,9 @@ struct vidc_surface {
 	int used;
 	unsigned int width, height;
 	int rt_index;			/* CAPTURE buffer index in the context, -1 if unbound */
+	/* dma-buf for a surface no picture owns yet, see vidc_backing_alloc() */
+	int backing_fd;
+	unsigned int backing_stride, backing_size;
 };
 
 struct vidc_vabuf {
@@ -393,13 +396,18 @@ static VAStatus vidc_query_surface_attributes(VADriverContextP ctx, VAConfigID c
 					      VASurfaceAttrib *attrib_list,
 					      unsigned int *num_attribs)
 {
-	VASurfaceAttrib attribs[5];
+	VASurfaceAttrib attribs[6];
 	unsigned int n = 0;
 
 	attribs[n].type = VASurfaceAttribPixelFormat;
 	attribs[n].flags = VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE;
 	attribs[n].value.type = VAGenericValueTypeInteger;
 	attribs[n++].value.value.i = VA_FOURCC_NV12;
+	attribs[n].type = VASurfaceAttribMemoryType;
+	attribs[n].flags = VA_SURFACE_ATTRIB_GETTABLE | VA_SURFACE_ATTRIB_SETTABLE;
+	attribs[n].value.type = VAGenericValueTypeInteger;
+	attribs[n++].value.value.i = VA_SURFACE_ATTRIB_MEM_TYPE_VA |
+				      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2;
 	attribs[n].type = VASurfaceAttribMinWidth;
 	attribs[n].flags = VA_SURFACE_ATTRIB_GETTABLE;
 	attribs[n].value.type = VAGenericValueTypeInteger;
@@ -471,6 +479,7 @@ static VAStatus vidc_alloc_surfaces(struct vidc_driver *drv, unsigned int width,
 			continue;
 		drv->surfaces[i] = (struct vidc_surface) {
 			.used = 1, .width = width, .height = height, .rt_index = -1,
+			.backing_fd = -1,
 		};
 		surfaces[k++] = i + 1;
 	}
@@ -482,6 +491,94 @@ static VAStatus vidc_alloc_surfaces(struct vidc_driver *drv, unsigned int width,
 	}
 	pthread_mutex_unlock(&drv->lock);
 	return VA_STATUS_SUCCESS;
+}
+
+/*
+ * dma-buf for a surface that no picture owns yet.  Clients probe the exportable
+ * formats and build surface pools before the first stream exists, so
+ * vaExportSurfaceHandle() needs something to hand out.  One CAPTURE buffer on a
+ * throwaway fd is enough: S_FMT(OUTPUT) fixes the coded size the CAPTURE layout
+ * follows, and the exported dma-buf outlives the queue.
+ */
+static VAStatus vidc_backing_alloc(struct vidc_driver *drv, unsigned int width,
+				   unsigned int height, int *fd_out,
+				   unsigned int *stride_out, unsigned int *size_out)
+{
+	struct v4l2_requestbuffers req;
+	struct v4l2_exportbuffer exp;
+	struct v4l2_format fmt;
+	struct v4l2_buffer buf;
+	int fd;
+
+	fd = open(drv->video_path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		return VA_STATUS_ERROR_ALLOCATION_FAILED;
+
+	memset(&fmt, 0, sizeof(fmt));
+	fmt.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+	fmt.fmt.pix.width = width;
+	fmt.fmt.pix.height = height;
+	fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_H264;
+	if (ioctl(fd, VIDIOC_S_FMT, &fmt) < 0)
+		goto fail;
+
+	memset(&fmt, 0, sizeof(fmt));
+	fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+	fmt.fmt.pix.width = width;
+	fmt.fmt.pix.height = height;
+	fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_NV12;
+	if (ioctl(fd, VIDIOC_S_FMT, &fmt) < 0)
+		goto fail;
+	/* The device must produce at least the geometry that was asked for. */
+	if (fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_NV12 ||
+	    fmt.fmt.pix.width < width || fmt.fmt.pix.height < height ||
+	    !fmt.fmt.pix.bytesperline)
+		goto fail;
+
+	memset(&req, 0, sizeof(req));
+	req.count = 1;
+	req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+	req.memory = V4L2_MEMORY_MMAP;
+	if (ioctl(fd, VIDIOC_REQBUFS, &req) < 0 || req.count < 1)
+		goto fail;
+
+	memset(&buf, 0, sizeof(buf));
+	buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+	buf.memory = V4L2_MEMORY_MMAP;
+	buf.index = 0;
+	if (ioctl(fd, VIDIOC_QUERYBUF, &buf) < 0)
+		goto fail;
+
+	memset(&exp, 0, sizeof(exp));
+	exp.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+	exp.index = 0;
+	exp.flags = O_RDWR | O_CLOEXEC;
+	if (ioctl(fd, VIDIOC_EXPBUF, &exp) < 0)
+		goto fail;
+
+	memset(&req, 0, sizeof(req));
+	req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+	req.memory = V4L2_MEMORY_MMAP;
+	ioctl(fd, VIDIOC_REQBUFS, &req);
+	close(fd);
+
+	*fd_out = exp.fd;
+	*stride_out = fmt.fmt.pix.bytesperline;
+	*size_out = buf.length;
+	return VA_STATUS_SUCCESS;
+
+fail:
+	close(fd);
+	return VA_STATUS_ERROR_ALLOCATION_FAILED;
+}
+
+static void vidc_backing_free(struct vidc_surface *s)
+{
+	if (s->backing_fd >= 0)
+		close(s->backing_fd);
+	s->backing_fd = -1;
+	s->backing_stride = 0;
+	s->backing_size = 0;
 }
 
 static VAStatus vidc_create_surfaces2(VADriverContextP ctx, unsigned int format,
@@ -502,7 +599,10 @@ static VAStatus vidc_create_surfaces2(VADriverContextP ctx, unsigned int format,
 				return VA_STATUS_ERROR_INVALID_PARAMETER;
 			break;
 		case VASurfaceAttribMemoryType:
-			if (attrib_list[i].value.value.i != VA_SURFACE_ATTRIB_MEM_TYPE_VA)
+			/* VA-backed surfaces, exported as DRM_PRIME_2 */
+			if (attrib_list[i].value.value.i &
+			    ~(VA_SURFACE_ATTRIB_MEM_TYPE_VA |
+			      VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2))
 				return VA_STATUS_ERROR_INVALID_PARAMETER;
 			break;
 		case VASurfaceAttribExternalBufferDescriptor:
@@ -534,6 +634,7 @@ static VAStatus vidc_destroy_surfaces(VADriverContextP ctx, VASurfaceID *surface
 			continue;
 		if (s->rt_index >= 0 && drv->ctx.used)
 			drv->ctx.targets[s->rt_index] = 0;
+		vidc_backing_free(s);
 		s->used = 0;
 	}
 	pthread_mutex_unlock(&drv->lock);
@@ -1140,7 +1241,16 @@ static VAStatus vidc_sync_surface(VADriverContextP ctx, VASurfaceID render_targe
 static VAStatus vidc_query_surface_status(VADriverContextP ctx, VASurfaceID render_target,
 					  VASurfaceStatus *status)
 {
+	struct vidc_driver *drv = vidc_drv(ctx);
+	struct vidc_surface *s;
+
 	*status = VASurfaceReady;
+	pthread_mutex_lock(&drv->lock);
+	s = vidc_get_surface(drv, render_target);
+	if (s && s->rt_index >= 0 && drv->ctx.used &&
+	    drv->ctx.vs.cap_pending[s->rt_index])
+		*status = VASurfaceRendering;
+	pthread_mutex_unlock(&drv->lock);
 	return VA_STATUS_SUCCESS;
 }
 
@@ -1152,6 +1262,44 @@ static VAStatus vidc_query_surface_error(VADriverContextP ctx, VASurfaceID rende
 
 /* ---- Export and CPU access ------------------------------------------------- */
 
+static void vidc_fill_prime_descriptor(VADRMPRIMESurfaceDescriptor *d,
+				       unsigned int width, unsigned int height,
+				       int fd, unsigned int size,
+				       unsigned int stride, uint32_t flags)
+{
+	unsigned int uv_offset = stride * height;
+
+	memset(d, 0, sizeof(*d));
+	d->fourcc = VA_FOURCC_NV12;
+	d->width = width;
+	d->height = height;
+	d->num_objects = 1;
+	d->objects[0].fd = fd;
+	d->objects[0].size = size;
+	d->objects[0].drm_format_modifier = 0;		/* linear */
+	if (flags & VA_EXPORT_SURFACE_SEPARATE_LAYERS) {
+		d->num_layers = 2;
+		d->layers[0].drm_format = DRM_FORMAT_R8;
+		d->layers[0].num_planes = 1;
+		d->layers[0].object_index[0] = 0;
+		d->layers[0].pitch[0] = stride;
+		d->layers[1].drm_format = DRM_FORMAT_GR88;
+		d->layers[1].num_planes = 1;
+		d->layers[1].object_index[0] = 0;
+		d->layers[1].offset[0] = uv_offset;
+		d->layers[1].pitch[0] = stride;
+	} else {
+		d->num_layers = 1;
+		d->layers[0].drm_format = VA_FOURCC_NV12;	/* equals DRM_FORMAT_NV12 */
+		d->layers[0].num_planes = 2;
+		d->layers[0].object_index[0] = 0;
+		d->layers[0].object_index[1] = 0;
+		d->layers[0].offset[1] = uv_offset;
+		d->layers[0].pitch[0] = stride;
+		d->layers[0].pitch[1] = stride;
+	}
+}
+
 static VAStatus vidc_export_surface_handle(VADriverContextP ctx, VASurfaceID surface_id,
 					   uint32_t mem_type, uint32_t flags, void *descriptor)
 {
@@ -1159,54 +1307,47 @@ static VAStatus vidc_export_surface_handle(VADriverContextP ctx, VASurfaceID sur
 	struct vidc_context *c = &drv->ctx;
 	VADRMPRIMESurfaceDescriptor *d = descriptor;
 	struct vidc_surface *s;
-	VAStatus status = VA_STATUS_SUCCESS;
-	uint32_t stride, uv_offset;
+	VAStatus status;
 	int fd;
 
 	if (mem_type != VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2)
-		return VA_STATUS_ERROR_INVALID_PARAMETER;
+		return VA_STATUS_ERROR_UNSUPPORTED_MEMORY_TYPE;
 	pthread_mutex_lock(&drv->lock);
 	s = vidc_get_surface(drv, surface_id);
-	if (!s || s->rt_index < 0 || !c->used || !c->vs.cap_ready) {
+	if (!s) {
 		status = VA_STATUS_ERROR_INVALID_SURFACE;
 		goto out;
 	}
-	status = vidc_wait_surface(c, s);
-	if (status != VA_STATUS_SUCCESS)
+	if (s->rt_index >= 0 && c->used && c->vs.cap_ready) {
+		status = vidc_wait_surface(c, s);
+		if (status != VA_STATUS_SUCCESS)
+			goto out;
+		fd = dup(c->vs.cap_fd[s->rt_index]);
+		if (fd < 0) {
+			status = VA_STATUS_ERROR_ALLOCATION_FAILED;
+			goto out;
+		}
+		vidc_fill_prime_descriptor(d, s->width, s->height, fd,
+					   c->vs.cap_size, c->vs.cap_stride, flags);
+		status = VA_STATUS_SUCCESS;
 		goto out;
-	fd = dup(c->vs.cap_fd[s->rt_index]);
+	}
+	/* No picture owns the surface yet: export its stand-in backing. */
+	if (s->backing_fd < 0) {
+		status = vidc_backing_alloc(drv, s->width, s->height,
+					    &s->backing_fd, &s->backing_stride,
+					    &s->backing_size);
+		if (status != VA_STATUS_SUCCESS)
+			goto out;
+	}
+	fd = dup(s->backing_fd);
 	if (fd < 0) {
 		status = VA_STATUS_ERROR_ALLOCATION_FAILED;
 		goto out;
 	}
-	stride = c->vs.cap_stride;
-	uv_offset = stride * c->vs.cap_height;
-
-	memset(d, 0, sizeof(*d));
-	d->fourcc = VA_FOURCC_NV12;
-	d->width = s->width;
-	d->height = s->height;
-	d->num_objects = 1;
-	d->objects[0].fd = fd;
-	d->objects[0].size = c->vs.cap_size;
-	d->objects[0].drm_format_modifier = 0;		/* linear */
-	if (flags & VA_EXPORT_SURFACE_SEPARATE_LAYERS) {
-		d->num_layers = 2;
-		d->layers[0].drm_format = DRM_FORMAT_R8;
-		d->layers[0].num_planes = 1;
-		d->layers[0].pitch[0] = stride;
-		d->layers[1].drm_format = DRM_FORMAT_GR88;
-		d->layers[1].num_planes = 1;
-		d->layers[1].offset[0] = uv_offset;
-		d->layers[1].pitch[0] = stride;
-	} else {
-		d->num_layers = 1;
-		d->layers[0].drm_format = VA_FOURCC_NV12;	/* equals DRM_FORMAT_NV12 */
-		d->layers[0].num_planes = 2;
-		d->layers[0].offset[1] = uv_offset;
-		d->layers[0].pitch[0] = stride;
-		d->layers[0].pitch[1] = stride;
-	}
+	vidc_fill_prime_descriptor(d, s->width, s->height, fd,
+				   s->backing_size, s->backing_stride, flags);
+	status = VA_STATUS_SUCCESS;
 out:
 	pthread_mutex_unlock(&drv->lock);
 	return status;

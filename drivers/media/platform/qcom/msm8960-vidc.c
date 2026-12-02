@@ -433,6 +433,39 @@ static bool vidc_dec_has_crop(const struct vidc_dec_info *info)
 	return info->crop_left || info->crop_right || info->crop_top || info->crop_bottom;
 }
 
+/*
+ * The picture is de-tiled straight into the CAPTURE buffer, so its layout has
+ * to be the one the client is told about.  A crop at the bottom or on the
+ * right is represented by storing only the visible rectangle: clients that
+ * read the format (ffmpeg's v4l2m2m, the VA-API backend) then see the picture
+ * where it actually is.  A crop on the left or on the top would move the
+ * samples, so those keep the coded layout and rely on the COMPOSE selection.
+ */
+static bool vidc_dec_cropped_layout(const struct vidc_dec_info *info)
+{
+	return info->height && !info->crop_left && !info->crop_top;
+}
+
+static u32 vidc_dec_layout_width(const struct vidc_dec_info *info)
+{
+	if (!vidc_dec_cropped_layout(info))
+		return info->width;
+	return info->width - info->crop_right;
+}
+
+static u32 vidc_dec_layout_height(const struct vidc_dec_info *info)
+{
+	if (!vidc_dec_cropped_layout(info))
+		return info->height;
+	return info->height - info->crop_bottom;
+}
+
+/* Bytes a client reads from a CAPTURE buffer, from its reported format. */
+static u32 vidc_dec_picture_size(const struct vidc_dec_info *info)
+{
+	return vidc_dec_stride(info->width) * vidc_dec_layout_height(info) * 3 / 2;
+}
+
 struct vidc_dec_result {
 	u32 decoded_y, decoded_c;
 	u32 display_y, display_c;
@@ -1098,6 +1131,8 @@ struct vidc_detile {
 	const u8 *tiled;
 	u8 *linear;
 	u32 stride;
+	/* Rows stored in the buffer: the visible height of the picture. */
+	u32 height;
 };
 
 struct vidc_detile_work {
@@ -1112,9 +1147,10 @@ static void vidc_detile_row(const struct vidc_detile *job, u32 plane, u32 y)
 	const struct vidc_dec_info *info = job->info;
 	u32 cols = ALIGN(info->width, 128) / 64;
 	u32 height = info->height >> plane;
+	u32 visible = job->height >> plane;
 	u32 rows = DIV_ROUND_UP(height, 32);
 	u32 tiled_offset = plane ? info->luma_size : 0;
-	u32 linear_offset = plane ? job->stride * info->height : 0;
+	u32 linear_offset = plane ? job->stride * job->height : 0;
 	u32 x, row, tile;
 	const u8 *src;
 	u8 *dst;
@@ -1127,9 +1163,13 @@ static void vidc_detile_row(const struct vidc_detile *job, u32 plane, u32 y)
 			tile = y * cols + x;
 		dst = job->linear + linear_offset + y * 32 * job->stride + x * 64;
 		src = job->tiled + tiled_offset + tile * 2048;
-		for (row = 0; row < min_t(u32, 32, height - y * 32); row++)
+		for (row = 0; row < min_t(u32, 32, height - y * 32); row++) {
+			/* Crop confined to the bottom: stop before the padding rows. */
+			if (y * 32 + row >= visible)
+				break;
 			memcpy(dst + row * job->stride, src + row * 64,
 			       min_t(u32, 64, info->width - x * 64));
+		}
 	}
 }
 
@@ -1165,6 +1205,7 @@ static int vidc_decoder_to_nv12(const struct vidc_dec_info *info,
 {
 	const struct vidc_detile job = {
 		.info = info, .tiled = tiled, .linear = linear, .stride = stride,
+		.height = vidc_dec_layout_height(info),
 	};
 	struct vidc_detile_work works[VIDC_DETILE_THREADS - 1];
 	unsigned int threads = 1, i;
@@ -1748,9 +1789,19 @@ static void vidc_ctx_end(struct vidc_ctx *ctx)
 
 static unsigned int vidc_queue_size(struct vidc_ctx *ctx, enum v4l2_buf_type type)
 {
-	if (ctx->decoder)
-		return V4L2_TYPE_IS_OUTPUT(type) ? VIDC_DEC_STREAM_SIZE :
-		       vidc_dec_stride(ctx->layout.width) * ctx->layout.height * 3 / 2;
+	if (ctx->decoder) {
+		if (V4L2_TYPE_IS_OUTPUT(type))
+			return VIDC_DEC_STREAM_SIZE;
+		/*
+		 * Size the pictures for the layout they are stored in, so that
+		 * a stream whose coded height is padded (1080 -> 1088) does
+		 * not invalidate buffers allocated before its header was
+		 * parsed.
+		 */
+		if (ctx->dec_format_known)
+			return vidc_dec_picture_size(&ctx->dec_info);
+		return vidc_dec_stride(ctx->layout.width) * ctx->layout.height * 3 / 2;
+	}
 	return V4L2_TYPE_IS_OUTPUT(type) ?
 	       ctx->stride * ctx->layout.height * 3 / 2 :
 	       SZ_4K + ctx->layout.stream_size;
@@ -2103,7 +2154,7 @@ static int vidc_dec_display(struct vidc_ctx *ctx, const struct vidc_dec_result *
 	const u8 *pixels;
 	void *output;
 	u32 status = result->display_status & 7;
-	u32 size = vidc_dec_stride(ctx->dec_info.width) * ctx->dec_info.height * 3 / 2;
+	u32 size = vidc_dec_picture_size(&ctx->dec_info);
 	bool empty = status == VIDC_DEC_DPB_EMPTY;
 	int ret;
 
@@ -2196,7 +2247,8 @@ static void vidc_dec_detile_work(struct work_struct *work)
 	struct vidc_ctx *ctx = container_of(work, struct vidc_ctx, dt_work);
 	struct vb2_v4l2_buffer *src = ctx->dt_src, *dst = ctx->dt_dst;
 	u32 stride = vidc_dec_stride(ctx->dec_info.width);
-	u32 size = stride * ctx->dec_info.height * 3 / 2;
+	u32 size = vidc_dec_picture_size(&ctx->dec_info);
+
 	void *output = vb2_plane_vaddr(&dst->vb2_buf, 0);
 	int ret = output ? 0 : -EFAULT;
 
@@ -2241,7 +2293,7 @@ static void vidc_dec_dt_wait(struct vidc_ctx *ctx)
 static int vidc_dec_emit_async(struct vidc_ctx *ctx, struct vb2_v4l2_buffer *src,
 			       const u8 *pixels, u32 type)
 {
-	u32 size = vidc_dec_stride(ctx->dec_info.width) * ctx->dec_info.height * 3 / 2;
+	u32 size = vidc_dec_picture_size(&ctx->dec_info);
 	u32 dpb = ctx->dec_info.luma_size + ctx->dec_info.chroma_size + ctx->dec_info.mv_size;
 	struct vb2_v4l2_buffer *dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
 
@@ -2282,7 +2334,7 @@ static int vidc_dec_emit_async(struct vidc_ctx *ctx, struct vb2_v4l2_buffer *src
 static int vidc_dec_emit_skipped(struct vidc_ctx *ctx, struct vb2_v4l2_buffer *src)
 {
 	u32 stride = vidc_dec_stride(ctx->dec_info.width);
-	u32 luma = stride * ctx->dec_info.height;
+	u32 luma = stride * vidc_dec_layout_height(&ctx->dec_info);
 	u32 size = luma * 3 / 2;
 	struct vb2_v4l2_buffer *dst = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
 	u8 *output;
@@ -2970,7 +3022,21 @@ static int vidc_dec_get_fmt(struct file *file, void *priv, struct v4l2_format *f
 	if (f->type != V4L2_BUF_TYPE_VIDEO_OUTPUT && f->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
 		return -EINVAL;
 	mutex_lock(&ctx->vidc->lock);
-	vidc_dec_format(f, ctx->layout.width, ctx->layout.height);
+	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE && ctx->dec_format_known) {
+		/*
+		 * Report the geometry the buffer is actually stored in.  The
+		 * row pitch stays the coded one, since whole macroblocks are
+		 * de-tiled; only the trailing cropped rows are dropped.
+		 */
+		u32 width = vidc_dec_layout_width(&ctx->dec_info);
+		u32 height = vidc_dec_layout_height(&ctx->dec_info);
+
+		vidc_dec_format(f, width, height);
+		f->fmt.pix.bytesperline = vidc_dec_stride(ctx->dec_info.width);
+		f->fmt.pix.sizeimage = f->fmt.pix.bytesperline * height * 3 / 2;
+	} else {
+		vidc_dec_format(f, ctx->layout.width, ctx->layout.height);
+	}
 	mutex_unlock(&ctx->vidc->lock);
 	return 0;
 }

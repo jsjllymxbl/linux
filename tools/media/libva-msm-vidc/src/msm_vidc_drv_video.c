@@ -41,7 +41,9 @@
 #define VIDC_DECODER_NAME	"msm8960-vidc-decoder"
 #define VIDC_MIN_SIZE		128
 #define VIDC_MAX_WIDTH		1920
-#define VIDC_MAX_HEIGHT		1088
+/* The decoder takes 1920x1088 worth of macroblocks in either orientation. */
+#define VIDC_MAX_HEIGHT		1920
+#define VIDC_MAX_MBS		8160
 #define MAX_CONFIGS		8
 #define MAX_SURFACES		128
 #define MAX_BUFFERS		256
@@ -661,7 +663,8 @@ static VAStatus vidc_create_context(VADriverContextP ctx, VAConfigID config_id,
 		goto out;
 	}
 	if (picture_width < VIDC_MIN_SIZE || picture_height < VIDC_MIN_SIZE ||
-	    picture_width > VIDC_MAX_WIDTH || picture_height > VIDC_MAX_HEIGHT) {
+	    picture_width > VIDC_MAX_WIDTH || picture_height > VIDC_MAX_HEIGHT ||
+	    ((picture_width + 15) / 16) * ((picture_height + 15) / 16) > VIDC_MAX_MBS) {
 		status = VA_STATUS_ERROR_RESOLUTION_NOT_SUPPORTED;
 		goto out;
 	}
